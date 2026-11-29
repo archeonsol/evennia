@@ -539,6 +539,11 @@ class ServerSessionHandler(SessionHandler):
                 twenty players held the reactor for 2.9 s on production. Input that
                 reaches the session meanwhile is held and handed to it afterwards.
 
+        Notes:
+            An exception while admitting the session, a game login hook included,
+            is logged and drops that session only. It must not reach the bus, which
+            would fail the whole sync and replay the same session on every retry.
+
         """
         delayed_import()
         global _ServerSession, _AccountDB, _ScriptDB
@@ -546,6 +551,14 @@ class ServerSessionHandler(SessionHandler):
         sess = _ServerSession()
         sess.sessionhandler = self
         sess.load_sync_data(portalsessiondata)
+        try:
+            self._admit_session(sess, defer_login)
+        except Exception:
+            log_trace(f"session {sess.sessid}: its connection failed; dropping it")
+            self._drop_failed_session(sess)
+
+    def _admit_session(self, sess, defer_login):
+        """Register a newly connected session and log it in if it arrives authenticated."""
         sess.at_sync()
         # validate all scripts
         # _ScriptDB.objects.validate()
@@ -604,6 +617,11 @@ class ServerSessionHandler(SessionHandler):
               `{sessid: {property:value},...}` defining each session and
               the properties in it which should be synced.
 
+        Notes:
+            A session that raises while it is restored is logged and dropped, and
+            the others are restored. This runs once per Server process, so an
+            exception from here would leave the bus unready until a restart.
+
         """
         delayed_import()
         global _ServerSession, _AccountDB, _ServerConfig, _ScriptDB
@@ -614,14 +632,18 @@ class ServerSessionHandler(SessionHandler):
             sess = _ServerSession()
             sess.sessionhandler = self
             sess.load_sync_data(sessdict)
-            if sess.uid:
-                sess.account = _AccountDB.objects.get_account_from_uid(sess.uid)
-                # invariant: a synced session carrying a uid is authenticated. Guard
-                # against a logged_in flag that got dropped in transit (would land
-                # the player back at the connect screen after a reload).
-                sess.logged_in = True
-            self[sessid] = sess
-            sess.at_sync()
+            try:
+                if sess.uid:
+                    sess.account = _AccountDB.objects.get_account_from_uid(sess.uid)
+                    # invariant: a synced session carrying a uid is authenticated. Guard
+                    # against a logged_in flag that got dropped in transit (would land
+                    # the player back at the connect screen after a reload).
+                    sess.logged_in = True
+                self[sessid] = sess
+                sess.at_sync()
+            except Exception:
+                log_trace(f"session {sessid}: restoring it failed; dropping it")
+                self._drop_failed_session(sess)
 
         # Process-start restoration is separate from transport reconciliation.
         evennia.EVENNIA_SERVER_SERVICE.at_post_portal_sync(restart_mode)
@@ -640,7 +662,11 @@ class ServerSessionHandler(SessionHandler):
         """
         # disconnect us without calling Portal since
         # Portal already knows.
-        self.disconnect(session, reason="", sync_portal=False)
+        try:
+            self.disconnect(session, reason="", sync_portal=False)
+        except Exception:
+            log_trace(f"session {session.sessid}: its disconnect failed; removing it")
+            self._remove_session(session)
 
     def portal_disconnect_all(self):
         """
@@ -904,8 +930,7 @@ class ServerSessionHandler(SessionHandler):
             self._login_finish(session, account, nsess)
         except Exception:
             log_trace(f"session {session.sessid}: the second half of its login failed")
-            self._forget_restore(session)
-            self.disconnect(session, reason="Login failed.")
+            self._drop_failed_session(session)
             return
         entry = self._restoring.pop(session.sessid, None)
         held = entry[1] if entry is not None and entry[0] is session else []
@@ -922,6 +947,45 @@ class ServerSessionHandler(SessionHandler):
         held = self._restoring.get(session.sessid)
         if held is not None and held[0] is session:
             del self._restoring[session.sessid]
+
+    def _drop_failed_session(self, session):
+        """
+        End a session whose admission, restore or login raised, however far it got.
+
+        The ordinary disconnect runs first, so the puppet is released and the logout
+        hooks fire. A broken account can make those raise too; the session is then
+        removed without them. The Portal is told to close the socket either way.
+        """
+        reason = "Login failed."
+        self._forget_restore(session)
+        if self.get(session.sessid) is session:
+            try:
+                self.disconnect(session, reason=reason)
+                return
+            except Exception:
+                log_trace(f"session {session.sessid}: its disconnect failed; removing it")
+                self._remove_session(session)
+        _send_admin_to_portal(session, operation=amp.SDISCONN, reason=reason)
+
+    def _remove_session(self, session):
+        """
+        Unregister a session whose `disconnect` raised part way.
+
+        Runs no session or account hooks. A puppet forgets the session by itself once
+        it is gone from this handler.
+        """
+        self._forget_restore(session)
+        if self.get(session.sessid) is session:
+            del self[session.sessid]
+        self._outbuf.pop(session.sessid, None)
+        session.logged_in = False
+        account = session.account
+        if account:
+            try:
+                if not self.sessions_from_account(account):
+                    account.is_connected = False
+            except Exception:
+                log_trace(f"session {session.sessid}: its account stays marked connected")
 
     def disconnect(self, session, reason="", sync_portal=True):
         """
