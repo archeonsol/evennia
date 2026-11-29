@@ -50,6 +50,22 @@ login stamp after a missed login notification, without repeating login hooks.
 Ordinary PCONN handling also confirms Server application so those sockets can be
 restored during a later process reload.
 
+## One session's failure
+
+An exception while the Server admits, restores, or disconnects one session ends
+that session only. This covers game hooks such as `at_post_login`. The exception
+is logged with its traceback under `session <sessid>:`, and the handshake goes
+on for every other session. Nothing replays the failed socket: the Server keeps
+its disconnect record, so Portal closes the socket.
+
+A failed login or restore runs the ordinary disconnect, which releases the puppet
+and fires the logout hooks. If the disconnect raises too, the Server removes the
+session without the remaining hooks and logs both tracebacks. A browser client
+may connect again, and a login that fails again drops that new socket the same way.
+
+An exception outside one session, such as a startup hook, still fails the
+synchronization.
+
 ## Process startup
 
 Initial setup and session restoration run once per Server process. Failed partial
