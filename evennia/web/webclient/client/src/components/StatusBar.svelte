@@ -56,6 +56,14 @@
     viewsOpen = false;
     if (confirm("Reset the panel layout to the default?")) dock.resetLayout();
   }
+  async function leaveScreenReader() {
+    viewsOpen = false;
+    if (confirm("Turn off screen reader mode?\n\nThe client goes back to movable panels and saved layouts, and game output gets its colour back. Turn it on again in Settings > Access.")) {
+      settings.screenreader = false;
+    }
+    await tick();
+    viewsBtn?.focus();
+  }
   let presets = $state<string[]>([]);
   function refreshPresets() {
     presets = dock.listLayouts();
@@ -186,6 +194,10 @@
             {dock.locked ? "Unlock layout" : "Lock layout"}
           </button>
           <button class="mi warn" onclick={reset}>Reset layout</button>
+          {:else}
+          <!-- Last, so a screen reader player tabbing the menu rarely reaches it. -->
+          <div class="sep" role="separator"></div>
+          <button class="mi" onclick={leaveScreenReader}>Turn off screen reader mode</button>
           {/if}
         </div>
       {/if}
