@@ -186,6 +186,8 @@
     {#if !settings.screenreader}
       <a href="#screenreader" onclick={(e) => {
         e.preventDefault();
+        // A sighted player's first Tab and Enter lands here too.
+        if (!confirm("Turn on screen reader mode?\n\nThe client shows one view at a time, game output loses its colour, and music stops. Turn it off again in Settings > Access.")) return;
         settings.screenreader = true;
         settings.channelEcho = true;
         settings.music = false;
