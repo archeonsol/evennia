@@ -25,6 +25,29 @@ matching release procedure.
 
 ---
 
+## 6.0.0+underspire.353: One session's sync failure stays its own
+
+The Server bus admits sessions inside the handshake that makes the Portal link ready. A game hook that raised for one session failed that handshake, and every retry replayed the same session. On production, one account whose login raised kept every player out, with health reporting `waiting_for: transport`, until that account's sockets timed out. A session that raised while a starting Server restored it was worse: later attempts failed with `startup failed; process restart required`.
+
+### Engine
+
+- **Failures are caught per session** ([`sessionhandler.py`](evennia/server/sessionhandler.py)). `portal_connect`, `portal_sessions_sync` and `portal_disconnect` log the traceback under `session <sessid>:` and end that session only. The handshake goes on, the link becomes ready, and the failed socket is not replayed: Portal closes it.
+- **A failed session is cleaned up.** A failed admission or restore runs the ordinary disconnect, which releases the puppet and fires the logout hooks. If that raises too, the Server removes the session without the remaining hooks, marks an account with no other session as disconnected, and logs both tracebacks. A deferred login that fails takes the same path.
+- **What could fail the sync before:** `at_post_login` when a single authenticated socket arrived; `at_post_load` and `at_pre_login` when any number arrived; session restore at process start; and a logout hook for a socket that had gone. Only `at_post_login` among several arriving sockets was already isolated.
+- [Redis Bus Recovery](docs/Redis-Bus-Recovery.md) describes the behavior.
+
+### Migration
+
+No code change is required. `portal_connect`, `portal_sessions_sync` and `portal_disconnect` no longer raise for a failure inside one session, so a caller or test that expected the exception reads the log instead.
+
+A database failure while a session is admitted or restored now drops that socket, where it used to fail the whole synchronization and retry it. A browser client may connect again, and each attempt that fails logs a traceback.
+
+### Tests
+
+- [`test_session_sync_failures.py`](evennia/server/tests/test_session_sync_failures.py) joins both real buses over an in-memory wire, with real handlers and accounts. Nine of its ten tests fail on `underspire.352`; the tenth covers the case that was already isolated.
+
+---
+
 ## 6.0.0+underspire.352: An ordinal picks the prompt's row
 
 With `prefer` set, the which-one prompt listed only the preferred matches, but an ordinal counted every match. "2nd knife" after a prompt that showed two knives could pick a third knife the prompt never offered. The prompt's own hint was also wrong whenever the matches had different names: each row read "first <its own name>", and the hint repeated the first name for every row.
