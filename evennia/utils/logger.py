@@ -19,7 +19,7 @@ import sys
 import threading
 import time
 from datetime import datetime
-from traceback import format_exc
+from traceback import format_exc, format_exception_only, walk_tb
 
 from django.conf import settings
 from twisted import logger as twisted_logger
@@ -140,6 +140,93 @@ def _log(msg, logfunc, prefix="", **kwargs):
             log.error("Log failure: {err}", err=err)
 
 
+def _text(msg):
+    try:
+        return str(msg)
+    except Exception as err:
+        return str(err)
+
+
+def _kwargs_key(kwargs):
+    return tuple(sorted((name, repr(value)) for name, value in kwargs.items()))
+
+
+# A failure that repeats every tick writes its traceback once per window, not once per tick.
+_REPEAT_WINDOW_SECONDS = 60
+# Ended windows are looked for at most this often, so the check costs nothing per line.
+_REPEAT_SWEEP_SECONDS = 1
+
+
+class _Window:
+    __slots__ = ("ends", "repeats", "label", "prefix")
+
+    def __init__(self, ends, label, prefix):
+        self.ends = ends
+        self.repeats = 0
+        self.label = label
+        self.prefix = prefix
+
+
+class _RepeatLimit:
+    """
+    Writes the first of a run of identical failures and counts the rest.
+
+    A failure is identical when it has the same message from the same place:
+    for `log_err` the calling line, for `log_trace` the frames of the traceback.
+    The first one in a window is written in full. Repeats inside the window are
+    counted. The count is written as one line by the first logged line after the
+    window ends, whatever that line is.
+
+    """
+
+    def __init__(self, window=_REPEAT_WINDOW_SECONDS, clock=time.monotonic):
+        self.window = window
+        self.clock = clock
+        self.lock = threading.Lock()
+        self.windows = {}
+        self.next_sweep = 0.0
+
+    def admit(self, key, *, label, prefix):
+        """
+        Args:
+            key (tuple): Identifies the failure.
+            label (str): One line naming the failure in the repeat count.
+            prefix (str): Log prefix of the repeat count line.
+
+        Returns:
+            bool: True when this occurrence should be written.
+
+        """
+        now = self.clock()
+        with self.lock:
+            ended = self._sweep(now) if now >= self.next_sweep else []
+            window = self.windows.get(key)
+            if window is not None and now < window.ends:
+                window.repeats += 1
+                admitted = False
+            else:
+                if window is not None and window.repeats:
+                    ended.append(window)
+                self.windows[key] = _Window(now + self.window, label, prefix)
+                admitted = True
+        for window in ended:
+            _log(
+                f"{window.label} (repeated {window.repeats} more time(s) "
+                f"in the {self.window}s after it was logged)",
+                log.error,
+                prefix=window.prefix,
+            )
+        return admitted
+
+    def _sweep(self, now):
+        self.next_sweep = now + _REPEAT_SWEEP_SECONDS
+        ended = [key for key, window in self.windows.items() if now >= window.ends]
+        return [w for w in (self.windows.pop(key) for key in ended) if w.repeats]
+
+
+_repeats = _RepeatLimit()
+
+
 # log call functions (each has legacy aliases)
 
 
@@ -189,7 +276,16 @@ def log_err(msg, **kwargs):
             formatting markers that should match the keywords.
 
     """
-    _log(msg, log.error, **kwargs)
+    caller = sys._getframe(1)
+    key = (
+        "err",
+        caller.f_code.co_filename,
+        caller.f_lineno,
+        _text(msg),
+        _kwargs_key(kwargs),
+    )
+    if _repeats.admit(key, label=_text(msg).partition("\n")[0], prefix=""):
+        _log(msg, log.error, **kwargs)
 
 
 error = log_err
@@ -209,6 +305,17 @@ def log_trace(msg=None, **kwargs):
             formatting markers that should match the keywords.
 
     """
+    exc_type, exc, tb = sys.exc_info()
+    frames = tuple((frame.f_code.co_filename, lineno) for frame, lineno in walk_tb(tb))
+    key = ("trace", exc_type, frames, _text(msg), _kwargs_key(kwargs))
+    label = "".join(format_exception_only(exc_type, exc)).strip()
+    if frames:
+        label = f"{label} at {frames[-1][0]}:{frames[-1][1]}"
+    if msg:
+        first_line = _text(msg).partition("\n")[0]
+        label = f"{first_line}: {label}"
+    if not _repeats.admit(key, label=label, prefix="!!"):
+        return
     tracestring = format_exc()
     if tracestring:
         _log(tracestring, log.error, prefix="!!", **kwargs)

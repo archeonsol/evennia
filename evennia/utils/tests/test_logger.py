@@ -371,3 +371,65 @@ class TestThrottledLogObserver(unittest.TestCase):
         observer = logger.GetServerLogObserver()(MagicMock())
 
         self.assertIsInstance(observer, logger.ThrottledLogObserver)
+
+
+class TestRepeatLimit(unittest.TestCase):
+    """A failure logged again and again is written once per window, then counted."""
+
+    def setUp(self):
+        from twisted import logger as twisted_logger
+
+        self.now = 1000.0
+        self.lines = []
+        recorder = MagicMock(spec=twisted_logger.Logger)
+        recorder.error.side_effect = lambda fmt, **kw: self.lines.append(kw.get("line", fmt))
+        for target, value in (
+            ("log", recorder),
+            ("_repeats", logger._RepeatLimit(window=60, clock=lambda: self.now)),
+        ):
+            patcher = patch.object(logger, target, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def _fail(self, number):
+        try:
+            raise ConnectionError(f"unable to open database file (attempt {number})")
+        except ConnectionError:
+            logger.log_trace("System scheduler: error firing 'npc_ai'")
+
+    def test_ten_thousand_identical_failures_write_a_handful_of_lines(self):
+        for number in range(10_000):
+            self._fail(number)
+        written = len(self.lines)
+        self.assertLess(written, 15)
+        self.assertEqual(sum("Traceback" in line for line in self.lines), 1)
+
+        self.now += 61
+        self._fail(10_000)
+
+        summary = self.lines[written]
+        self.assertIn("9999", summary)
+        self.assertIn("ConnectionError", summary)
+        self.assertIn("npc_ai", summary)
+        self.assertEqual(sum("Traceback" in line for line in self.lines), 2)
+
+    def test_a_quiet_failure_gets_its_count_from_the_next_logged_line(self):
+        for number in range(3):
+            self._fail(number)
+        self.now += 61
+
+        logger.log_err("something else")
+
+        self.assertTrue(any("2 more time" in line for line in self.lines), self.lines)
+
+    def test_different_messages_from_one_place_are_each_written(self):
+        for name in ("a", "b", "a"):
+            logger.log_err(f"could not load {name}")
+
+        self.assertEqual(self.lines, ["could not load a", "could not load b"])
+
+    def test_one_message_from_two_places_is_written_twice(self):
+        logger.log_err("same text")
+        logger.log_err("same text")
+
+        self.assertEqual(self.lines, ["same text", "same text"])
