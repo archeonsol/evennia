@@ -25,6 +25,27 @@ matching release procedure.
 
 ---
 
+## 6.0.0+underspire.354: A closed request with an unread answer stays in view
+
+Staff often answer an assist request and close it in one go. The player got the reply and the close notice, but My requests reloaded on that notice in its Open view, which held open requests only, so the request left the list as the player went to read it.
+
+### Webclient
+
+- **Open holds unread finished requests** ([`ticketModel.ts`](evennia/web/webclient/client/src/lib/ticketModel.ts) `inMineView`). The Open view of My requests now also shows a finished request whose row is marked unread. The row still reads Closed, with the unread mark. Once the player opens it, the mark clears and the request moves to All. The Open count follows the same rule.
+- **Screen reader mode asks before it turns on** ([`App.svelte`](evennia/web/webclient/client/src/App.svelte), `ad7027f0d`). The skip link that turns screen reader mode on is also the first stop of a sighted player's Tab and Enter, so it now confirms first and says what the mode changes.
+- **Screen reader mode can be turned off from Views** ([`StatusBar.svelte`](evennia/web/webclient/client/src/components/StatusBar.svelte), `5f7c6652c`). The Views menu in screen reader mode ends with "Turn off screen reader mode", behind a confirmation, and focus returns to the Views button.
+- The built bundle ([`shell.js`](evennia/web/static/webclient/shell/shell.js)) carries all three; the two screen reader commits were not in the `.353` bundle.
+
+### Migration
+
+The game must send finished requests with news in the list it answers to `my_tickets` without `closed`; the client only stops hiding them. A game that sends open requests only sees no change.
+
+### Tests
+
+- [`ticketModel.test.ts`](evennia/web/webclient/client/src/lib/ticketModel.test.ts) adds a closed, unread row to the view test: it is in Open and All, not in Answered, and counted.
+
+---
+
 ## 6.0.0+underspire.353: One session's sync failure stays its own
 
 The Server bus admits sessions inside the handshake that makes the Portal link ready. A game hook that raised for one session failed that handshake, and every retry replayed the same session. On production, one account whose login raised kept every player out, with health reporting `waiting_for: transport`, until that account's sockets timed out. A session that raised while a starting Server restored it was worse: later attempts failed with `startup failed; process restart required`.
