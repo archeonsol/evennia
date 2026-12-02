@@ -286,6 +286,7 @@ describe("a player's own requests", () => {
     row({ id: "o", status: "pending" }),
     row({ id: "a", status: "waiting", unread: true }),
     row({ id: "c", status: "closed" }),
+    row({ id: "n", status: "closed", unread: true }),
   ];
 
   it("reads a status as a plain word", () => {
@@ -298,9 +299,9 @@ describe("a player's own requests", () => {
   });
 
   it("sorts requests into the views the player sees", () => {
-    expect(rows.filter((r) => inMineView(r, "open")).map((r) => r.id)).toEqual(["o", "a"]);
+    expect(rows.filter((r) => inMineView(r, "open")).map((r) => r.id)).toEqual(["o", "a", "n"]);
     expect(rows.filter((r) => inMineView(r, "answered")).map((r) => r.id)).toEqual(["a"]);
-    expect(rows.filter((r) => inMineView(r, "all"))).toHaveLength(3);
-    expect(mineCounts(rows)).toEqual({ open: 2, answered: 1, all: 3, unread: 1 });
+    expect(rows.filter((r) => inMineView(r, "all"))).toHaveLength(4);
+    expect(mineCounts(rows)).toEqual({ open: 3, answered: 1, all: 4, unread: 2 });
   });
 });

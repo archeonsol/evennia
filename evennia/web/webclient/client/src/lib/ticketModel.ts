@@ -283,11 +283,15 @@ export function playerState(row: Pick<TicketRow, "status">): string {
 
 export type MineView = "open" | "answered" | "all";
 
-/** Whether one of a player's own requests belongs in a view. */
-export function inMineView(row: Pick<TicketRow, "status">, view: MineView): boolean {
+/**
+ * Whether one of a player's own requests belongs in a view. "open" also holds a
+ * finished request with news the player has not read, so a ticket closed with
+ * a reply stays in front of them until they read it.
+ */
+export function inMineView(row: Pick<TicketRow, "status" | "unread">, view: MineView): boolean {
   if (view === "all") return true;
   if (view === "answered") return row.status === "waiting";
-  return isOpen(row.status);
+  return isOpen(row.status) || !!row.unread;
 }
 
 /** Counts for the player's views. */
