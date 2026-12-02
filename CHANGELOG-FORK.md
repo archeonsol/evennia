@@ -25,6 +25,28 @@ matching release procedure.
 
 ---
 
+## 6.0.0+underspire.355: A repeated failure is written once, then counted
+
+`log_err` and `log_trace` wrote every call in full. A system that failed on every tick logged a full traceback on every fire, and an outage that every caller shares (a database file the process can no longer open) made all of them do it at once. On a local server on Nov 24 that came to about 1,400 lines a second. The size cap from `.349` kept the disk from filling, but the file sat at its cap and dropped every later line, eight days of log, including anything else that went wrong. Every earlier log fix worked on the file; none limited how many identical lines reach it.
+
+### Engine
+
+- **Repeat limit in the log funnel** ([`logger.py`](evennia/utils/logger.py) `_RepeatLimit`). A failure is identical when it has the same message from the same place: for `log_err` the calling line and the message text, for `log_trace` the exception type, the frames of the traceback and the `msg` argument. The exception's own text is left out, so `KeyError('a')` and `KeyError('b')` raised at one line count as one failure.
+- The first occurrence in a 60 second window is written in full. Repeats inside the window are counted, not written, and `format_exc` is not run for them.
+- When the window ends, the first logged line after it writes one count line, for example `repeated 4999 more time(s) in the 60s after it was logged`, with the message and the place. A failure that keeps going writes its traceback again once per window.
+- `log_info`, `log_warn`, `log_sec` and `log_dep` are unchanged.
+
+### Migration
+
+No code change is required. A test that asserts the same `log_err` or `log_trace` line twice from one place in one process, through the real logger, sees the second suppressed; patch `logger.log_err` or `logger.log_trace` instead, as the engine and game tests already do.
+
+### Tests
+
+- [`test_logger.py`](evennia/utils/tests/test_logger.py) `TestRepeatLimit`: 10,000 identical failures write fewer than 15 lines and a count of 9,999 after the window (50,000 lines without the limit); a count waits for the next logged line of any kind; different messages from one line, and one message from two lines, are each written.
+- Checked in a running game: 5,000 tracebacks and 5,000 `log_err` lines from `@py` wrote one of each, then one count line each after the window.
+
+---
+
 ## 6.0.0+underspire.354: A closed request with an unread answer stays in view
 
 Staff often answer an assist request and close it in one go. The player got the reply and the close notice, but My requests reloaded on that notice in its Open view, which held open requests only, so the request left the list as the player went to read it.
