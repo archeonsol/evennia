@@ -25,6 +25,31 @@ matching release procedure.
 
 ---
 
+## 6.0.0+underspire.357: A read finds an empty spool without locking each row
+
+A stall audit of production on Dec 3 found `cell_box` (combat's first round reads the rooms around it) holding the loop for up to 1.97 seconds, while its query averages 0.74 ms in PostgreSQL. The time was in the Attribute layer. Every object the database hands back builds its JSONB row state (the capture probe in `at_post_load` reads its Attributes), and building one took the row's filesystem lock to check the durable write spool, which is empty unless the database has been failing. A batch snapshot did the same for every row it read that had no row state. The lock directory keeps a file for every row ever locked: 176,967 on production.
+
+### Engine
+
+- **One listing, no row lock, for an empty spool** ([`jsonb_handler.py`](evennia/typeclasses/jsonb_handler.py) `_spool_is_empty`). A new row state (`_get_row_state`) and a batch snapshot (`read_attribute_snapshots`, once per batch) list the spool once without any lock. When it holds no intent, no row is locked and no row's queue is read. When it holds an intent for any row, both lock and check their rows as before.
+- The unlocked listing is safe for a read: an intent is written under a temporary name and renamed into place, so a listing sees it whole or not at all; a replayed intent is committed to the database before its file is removed; and an intent another process or a flush thread queues after the listing is no different from one queued just after a locked check lets go.
+- Flushes, `blocking_update`, deletion and the reconciliation of a row state made during a model save still check their row's queue under its lock.
+
+### Performance
+
+- A cold `cell_box` over 400 rooms in a game, on a Windows development box against PostgreSQL, median of five runs: 280 ms on `.356` with 400 row locks, 165 ms with none. Warm, about 60 ms either way.
+- Not done: skipping the probe's row state for a row with no capture marker took the same read to 84 ms. Game code counts on a load building the row state, so that a cold object's first Attribute read inside a transaction is allowed; callers would have to warm their objects on purpose first.
+
+### Migration
+
+No code change is required.
+
+### Tests
+
+- [`test_jsonb.py`](evennia/typeclasses/tests/test_jsonb.py) `TestNewRowStateSpoolCheck`: an empty spool builds the row state without the row lock; an intent for another row locks this one and leaves it open; an intent for this row blocks it. `TestBatchAttributeSnapshots`: an empty spool locks no row, and the lock order of several rows is checked with an intent queued.
+
+---
+
 ## 6.0.0+underspire.356: Connections hold through drops, restarts and stalls
 
 A connection audit of production on Dec 3 read nine days of Portal log (Nov 23 to Dec 2). Web links died young and abruptly: 2,819 unclean closes, half of them on links under 82 seconds old, and 663 more cut by the keepalive after a tab had said nothing for 60 seconds, which is what a background tab does when the browser throttles its timers. Every drop held its character for the resume grace, and 2,727 holds ran out, each one signed in. The Discord bridge reconnected 103 times and never resumed its gateway session: it identified anew every time. On the Server, live stall dumps came to 214,696 warning lines in two days, and one log write held the loop for 5.2 seconds.
