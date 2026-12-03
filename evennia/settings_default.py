@@ -223,6 +223,10 @@ WEBCLIENT_RESUME_GRACE = 90
 # tab ends the session and signs the browser out when this runs out. 0 ends it
 # at once.
 WEBCLIENT_LEAVE_GRACE = 15
+# Whether a web client tab that connects while hidden waits until it is shown
+# before its session starts. A background tab, or a phone that wakes for a
+# moment, otherwise logs its character in and out each time it reconnects.
+WEBCLIENT_DEFER_HIDDEN = True
 # Actual URL for webclient component to reach the websocket. You only need
 # to set this if you know you need it, like using some sort of proxy setup.
 # If given it must be on the form "ws[s]://hostname[:port]". If left at None,

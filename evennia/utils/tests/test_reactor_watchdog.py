@@ -343,7 +343,7 @@ class TestStallNamesTheSystem(SimpleTestCase):
 
 
 class TestLiveSampling(SimpleTestCase):
-    """Live stacks are throttled within, never across, stall episodes."""
+    """Live stacks are throttled within stall episodes, and per place across them."""
 
     def _make(self, clock):
         wd = ReactorStallWatchdog(
@@ -356,12 +356,21 @@ class TestLiveSampling(SimpleTestCase):
         wd._last_heartbeat = 0.0
         return wd
 
-    def _sampling_patches(self):
+    def _sampling_patches(self, current=None):
         return (
-            patch.object(reactor_watchdog.sys, "_current_frames", return_value={123: object()}),
+            patch.object(
+                reactor_watchdog.sys,
+                "_current_frames",
+                return_value=current if current is not None else {123: object()},
+            ),
             patch.object(reactor_watchdog.traceback, "format_stack", return_value=["stack"]),
             patch.object(reactor_watchdog.logger, "log_warn"),
         )
+
+    @staticmethod
+    def _live(mock_warn):
+        """The live stack samples among the warnings."""
+        return [c for c in mock_warn.call_args_list if "Live reactor stall" in c.args[0]]
 
     def test_first_episode_samples_immediately_before_global_cooldown_age(self):
         clock = _Clock()
@@ -406,16 +415,18 @@ class TestLiveSampling(SimpleTestCase):
 
         self.assertIn("at unknown work! Live IO thread", mock_warn.call_args.args[0])
 
-    def test_recovery_allows_second_episode_inside_five_seconds(self):
+    def test_recovery_allows_second_episode_elsewhere_inside_five_seconds(self):
         clock = _Clock()
         wd = self._make(clock)
-        frames, formatted, warning = self._sampling_patches()
+        current = {123: _frames(_game_site("world/one.py", 1, "first"))}
+        frames, formatted, warning = self._sampling_patches(current)
 
         with frames, formatted, warning as mock_warn:
             clock.advance(2.0)
             self.assertTrue(wd._sample_stall(clock()))
             wd._tick()
             clock.advance(1.1)
+            current[123] = _frames(_game_site("world/two.py", 2, "second"))
             self.assertTrue(wd._sample_stall(clock()))
 
         self.assertEqual(mock_warn.call_count, 2)
@@ -423,17 +434,58 @@ class TestLiveSampling(SimpleTestCase):
     def test_continuing_episode_remains_rate_limited(self):
         clock = _Clock()
         wd = self._make(clock)
-        frames, formatted, warning = self._sampling_patches()
+        current = {123: _frames(_game_site("world/one.py", 1, "first"))}
+        frames, formatted, warning = self._sampling_patches(current)
 
         with frames, formatted, warning as mock_warn:
             clock.advance(2.0)
             self.assertTrue(wd._sample_stall(clock()))
             clock.advance(1.0)
+            current[123] = _frames(_game_site("world/two.py", 2, "second"))
             self.assertFalse(wd._sample_stall(clock()))
             clock.advance(4.1)
             self.assertTrue(wd._sample_stall(clock()))
 
         self.assertEqual(mock_warn.call_count, 2)
+
+    def test_a_place_already_dumped_is_not_dumped_again_for_a_while(self):
+        clock = _Clock()
+        wd = self._make(clock)
+        frames, formatted, warning = self._sampling_patches()
+
+        with frames, formatted, warning as mock_warn:
+            clock.advance(2.0)
+            self.assertTrue(wd._sample_stall(clock()))
+            # Later in the same stall, and in the next one: the same place again.
+            clock.advance(5.1)
+            self.assertFalse(wd._sample_stall(clock()))
+            wd._tick()
+            clock.advance(1.1)
+            self.assertFalse(wd._sample_stall(clock()))
+            wd._tick()
+            clock.advance(reactor_watchdog._PLACE_REPEAT_SECONDS)
+            self.assertTrue(wd._sample_stall(clock()))
+
+        self.assertEqual(len(self._live(mock_warn)), 2)
+
+    def test_the_places_remembered_are_capped(self):
+        wd = self._make(_Clock())
+        for n in range(reactor_watchdog._PLACES_KEPT + 5):
+            wd._remember_place(f"place {n}", float(n))
+        self.assertEqual(len(wd._dumped_places), reactor_watchdog._PLACES_KEPT)
+        self.assertNotIn("place 0", wd._dumped_places)
+        self.assertIn(f"place {reactor_watchdog._PLACES_KEPT + 4}", wd._dumped_places)
+
+    def test_only_the_innermost_frames_of_the_loop_are_dumped(self):
+        clock = _Clock()
+        wd = self._make(clock)
+        clock.advance(2.0)
+        frames, formatted, warning = self._sampling_patches()
+        with frames, formatted as mock_format, warning:
+            self.assertTrue(wd._sample_stall(clock()))
+        self.assertEqual(
+            mock_format.call_args.kwargs.get("limit"), reactor_watchdog._LOOP_STACK_FRAMES
+        )
 
     def test_stale_episode_cannot_reserve_after_recovery(self):
         clock = _Clock()

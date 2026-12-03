@@ -233,12 +233,18 @@ describe("start-up", () => {
     await signedIn(first);
     say("one");
     await first.flush();
+    const writer = tabStorage.getItem("underspire.client.tab");
 
     reload();
     tabStorage = new FakeStorage(); // a different tab
     const second = page();
     await second.boot();
-    expect(connection.seedResume).toHaveBeenCalledWith({ replay: false });
+    // Which tab wrote it goes along, for a tab that takes that tab's session back.
+    expect(writer).toBeTruthy();
+    expect(connection.seedResume).toHaveBeenCalledWith({
+      replay: false,
+      copyOf: { tab: writer, seq: expect.any(Number) },
+    });
   });
 
   it("does not seed the connection when there is no saved log", async () => {
@@ -840,7 +846,10 @@ describe("two tabs of one account", () => {
     // Another tab opens on the same device and reads what the first saved.
     const two = tab();
     await two.log.boot();
-    expect(connection.seedResume).toHaveBeenCalledWith({ replay: false });
+    expect(connection.seedResume).toHaveBeenCalledWith({
+      replay: false,
+      copyOf: { tab: expect.any(String), seq: expect.any(Number) },
+    });
   });
 });
 

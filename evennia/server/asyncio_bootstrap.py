@@ -68,7 +68,8 @@ def _setup_process_logging(portal_mode, nodaemon):
         day_rotation=day_rotation,
         max_size=max_size,
     )
-    globalLogPublisher.addObserver(observer_factory()(logfile))
+    # Written on a thread of its own, so the disk never holds up the loop.
+    globalLogPublisher.addObserver(observer_factory()(logger.QueuedLogFile(logfile)))
     if nodaemon:
         logger.prune_rotated_logs(force=True)
 

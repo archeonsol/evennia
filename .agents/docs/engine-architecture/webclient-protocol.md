@@ -9,9 +9,8 @@ just its first consumer. It slots into the existing subprotocol seam at
 base) and coexists with the MUD-standard and telnet formats. `AzabanFormat`
 lives at `evennia/server/portal/wire_formats/azaban.py`.
 
-The runtime half — handshake ordering, resume, frame encoding, batching, inbound
-limits, the OOB event catalog — is
-[`webclient-protocol-runtime.md`](webclient-protocol-runtime.md).
+The runtime half (handshake ordering, resume, frame encoding, batching, inbound
+limits, the OOB event catalog) is [`webclient-protocol-runtime.md`](webclient-protocol-runtime.md).
 
 ## Landscape, and why a *new* format
 
@@ -41,7 +40,7 @@ if that encoding is negotiated in `hello`.
 ## Message types
 
 **Server → client**
-- `hello`: `{ protocol, resumed, token, account, gap? }`. Reply to the client's
+- `hello`: `{ protocol, resumed, token, account, gap?, deferred? }`. Reply to the client's
   `hello`, stamped after any replay; its fields and the cursor rules are in the runtime doc.
 - `pong`: `{ n? }`. The Portal's answer to a client `ping`; never replayed.
 - `text`: `{ html, kind? }`. HTML log line for anything not yet a structured node.
@@ -57,7 +56,8 @@ if that encoding is negotiated in `hello`.
 
 **Client → server**
 - `hello`: `{ client, caps: { rendersNodes, images, patches, assets, encoding },
-  resume: { token, last_seq, replay? } }`.
+  resume: { token, last_seq, replay?, fallback? }, hidden? }`.
+- `visible`: `{}`. A hidden tab was shown ([`webclient-waking-tabs.md`](webclient-waking-tabs.md)).
 - `ping`: `{ n }`. Liveness probe, answered at the Portal with `pong`.
 - `resume_reset`: `{}`. Drop the Portal's replay buffer (the log was cleared).
 - `cmd`: `{ line }`. A command line. It may hold line breaks: Shift+Enter in the

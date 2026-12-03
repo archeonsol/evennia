@@ -13,7 +13,9 @@ log_typemsg(). This is for historical, back-compatible reasons.
 
 """
 
+import atexit
 import os
+import queue
 import re
 import sys
 import threading
@@ -659,6 +661,123 @@ class WeeklyLogFile(logfile.DailyLogFile):
         self.flush()
         self.size += len(note)
         return rotated
+
+
+# The Portal's and Server's own log lines reach the disk through one writer thread
+# per file, so a slow disk, a rotation, or a burst of lines (a stall report's stack
+# dump) never holds up the thread that logged them, which is usually the loop. The
+# caller only formats the line and queues it.
+#: Lines that may wait for the writer. Past this a line is dropped and counted.
+_LOG_QUEUE_LINES = 20000
+#: Lines the writer takes in one go, written together and flushed once.
+_LOG_WRITE_BATCH = 500
+#: How long an exiting process waits for the lines still queued.
+_LOG_DRAIN_SECONDS = 5.0
+_LOG_WRITER_STOP = object()
+
+
+class QueuedLogFile:
+    """
+    The front of a log file that writes on a thread of its own.
+
+    `write` queues the text and returns at once, and `flush` does nothing: the
+    writer thread writes what is queued in batches and flushes after each one. A
+    full queue drops the line and counts it, and the writer writes the count as a
+    line of its own when it next writes. `close`, which also runs when the process
+    exits, writes what is still queued, waiting at most `_LOG_DRAIN_SECONDS`.
+
+    Args:
+        logfile (twisted.python.logfile.BaseLogFile): The file the writer writes to.
+        maxlines (int, optional): Lines that may wait in the queue.
+
+    """
+
+    def __init__(self, logfile, maxlines=_LOG_QUEUE_LINES):
+        self.logfile = logfile
+        self.queue = queue.Queue(maxsize=maxlines)
+        self.dropped = 0
+        self._count_lock = threading.Lock()
+        self._report_at = 0.0
+        self._closed = False
+        self.thread = threading.Thread(
+            target=self._run,
+            name=f"LogWriter {getattr(logfile, 'name', 'log')}",
+            daemon=True,
+        )
+        self.thread.start()
+        atexit.register(self.close)
+
+    def write(self, data):
+        """
+        Queue text for the writer. Never blocks.
+
+        Args:
+            data (str): Formatted log text.
+
+        """
+        try:
+            self.queue.put_nowait(data)
+        except queue.Full:
+            with self._count_lock:
+                self.dropped += 1
+
+    def flush(self):
+        """Do nothing: the writer flushes after every batch it writes."""
+
+    def close(self, timeout=_LOG_DRAIN_SECONDS):
+        """
+        Write what is queued, then stop the writer.
+
+        Args:
+            timeout (float, optional): Seconds to wait for the writer at most.
+
+        """
+        if self._closed:
+            return
+        self._closed = True
+        atexit.unregister(self.close)
+        try:
+            self.queue.put(_LOG_WRITER_STOP, timeout=timeout)
+        except queue.Full:
+            # The writer is stuck: the lines still queued are lost with it.
+            return
+        self.thread.join(timeout)
+
+    def _run(self):
+        """Write queued text until told to stop."""
+        while True:
+            batch = [self.queue.get()]
+            while len(batch) < _LOG_WRITE_BATCH:
+                try:
+                    batch.append(self.queue.get_nowait())
+                except queue.Empty:
+                    break
+            stop = any(item is _LOG_WRITER_STOP for item in batch)
+            lines = [item for item in batch if item is not _LOG_WRITER_STOP]
+            with self._count_lock:
+                dropped, self.dropped = self.dropped, 0
+            if dropped:
+                lines.append(
+                    f"{datetime.now().strftime(_TIME_FORMAT)} [!!] The log writer fell behind "
+                    f"and dropped {dropped} line(s).\n"
+                )
+            if lines:
+                self._write("".join(lines))
+            if stop:
+                return
+
+    def _write(self, text):
+        """Write and flush, outliving a failure: a dead writer would lose every later line."""
+        try:
+            self.logfile.write(text)
+            self.logfile.flush()
+        except Exception:
+            now = time.time()
+            if now < self._report_at:
+                return
+            self._report_at = now + _OBSERVER_FAILURE_REPORT_SECONDS
+            sys.stderr.write(f"Log writer for {self.logfile!r} could not write:\n{format_exc()}")
+            sys.stderr.flush()
 
 
 # Arbitrary file logger

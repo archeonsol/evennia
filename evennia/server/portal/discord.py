@@ -43,6 +43,10 @@ OP_PRESENCE_UPDATE = 3
 OP_RECONNECT = 7
 OP_RESUME = 6
 
+# Discord ends the gateway session when the bot closes with 1000 or 1001. Any other
+# code leaves it open for a few minutes, so the next socket can resume it.
+RESUMABLE_CLOSE = 4000
+
 
 # Discord rejects @everyone/@here/role pings from bot posts only if we say so;
 # without this, relayed player text can ping the whole guild.
@@ -209,6 +213,13 @@ class DiscordWebsocketServerFactory(protocol.ReconnectingClientFactory):
     resume_url = None
     is_connecting = False
 
+    # The gateway session belongs to the bot, not to one socket. Every reconnect
+    # builds a new DiscordClient, and a client that kept these itself started
+    # each socket without them and identified anew instead of resuming.
+    session_id = None
+    last_sequence = 0
+    discord_id = None
+
     # read by connect_ws to build the outbound handshake (set in websocket_init)
     ws_url = None
     ws_headers = ()
@@ -315,9 +326,18 @@ class DiscordWebsocketServerFactory(protocol.ReconnectingClientFactory):
             self.ws_url = self.gateway
         # reset the internal delay, since this is a deliberate disconnect
         self.delay = self.initialDelay
-        # disconnect to allow the reconnection process to kick in
-        self.bot.sendClose()
+        # disconnect to allow the reconnection process to kick in. A normal close
+        # would end the session the next socket means to resume.
+        self.bot.sendClose(RESUMABLE_CLOSE if self.session_id else None)
         self.sessionhandler.server_disconnect(self.bot)
+
+    def forget_session(self):
+        """Drop the gateway session, so the next socket identifies anew."""
+        self.session_id = None
+        self.last_sequence = 0
+        self.resume_url = None
+        if self.gateway:
+            self.ws_url = self.gateway
 
     def start(self):
         "Connect protocol to remote server"
@@ -332,6 +352,35 @@ class DiscordWebsocketServerFactory(protocol.ReconnectingClientFactory):
             connect_ws(self)
 
 
+def _kept_on_factory(name, default):
+    """Make a client attribute that lives on the factory, so it outlives the socket.
+
+    A client built without a factory, as tests do, keeps the value itself.
+
+    Args:
+        name (str): The attribute name on both the client and the factory.
+        default: What it reads as before anything was set.
+
+    Returns:
+        property: The attribute.
+    """
+
+    def fget(self):
+        factory = getattr(self, "factory", None)
+        if factory is None:
+            return self.__dict__.get(name, default)
+        return getattr(factory, name, default)
+
+    def fset(self, value):
+        factory = getattr(self, "factory", None)
+        if factory is None:
+            self.__dict__[name] = value
+        else:
+            setattr(factory, name, value)
+
+    return property(fget, fset)
+
+
 class DiscordClient(WSClientProtocolBase, _BASE_SESSION_CLASS):
     """
     Implements the Discord client
@@ -340,9 +389,9 @@ class DiscordClient(WSClientProtocolBase, _BASE_SESSION_CLASS):
     nextHeartbeatCall = None
     pending_heartbeat = False
     heartbeat_interval = None
-    last_sequence = 0
-    session_id = None
-    discord_id = None
+    last_sequence = _kept_on_factory("last_sequence", 0)
+    session_id = _kept_on_factory("session_id", None)
+    discord_id = _kept_on_factory("discord_id", None)
     _rate_limiter = None
 
     def __init__(self):
@@ -434,8 +483,7 @@ class DiscordClient(WSClientProtocolBase, _BASE_SESSION_CLASS):
             logger.log_msg("Discord: received 'Invalid Session' opcode. Reconnecting.")
             if data["d"] == False:
                 # can't resume, clear existing resume data
-                self.session_id = None
-                self.factory.resume_url = None
+                self.factory.forget_session()
             self.factory.reconnect()
         elif data["op"] == OP_RECONNECT:
             # reconnect as requested; Discord does this regularly for server load balancing
@@ -446,6 +494,9 @@ class DiscordClient(WSClientProtocolBase, _BASE_SESSION_CLASS):
             if data["t"] == "READY":
                 # our recent identification is valid; process new session info
                 self.connection_ready(data["d"])
+            elif data["t"] == "RESUMED":
+                # Discord replays what the bot missed after this, as ordinary events
+                logger.log_info("Discord: gateway session resumed.")
             else:
                 # general message, pass on to data_in
                 self.data_in(data=data)
@@ -652,7 +703,12 @@ class DiscordClient(WSClientProtocolBase, _BASE_SESSION_CLASS):
         """
         Process READY data for relevant bot info.
         """
-        self.factory.resume_url = data["resume_gateway_url"]
+        # The resume address takes the same version and encoding as the first one.
+        # Discord asks that a resume go there, so every later socket does while
+        # the session holds, whether it was dropped or closed on purpose.
+        resume_url = data["resume_gateway_url"].rstrip("/")
+        self.factory.resume_url = f"{resume_url}/?v={DISCORD_API_VERSION}&encoding=json"
+        self.factory.ws_url = self.factory.resume_url
         self.session_id = data["session_id"]
         self.discord_id = data["user"]["id"]
 

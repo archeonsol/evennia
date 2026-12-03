@@ -698,6 +698,138 @@ class TestDiscordThreadRetry(TestCase):
         self.assertTrue(kwargs.get("forum"), "retry must preserve the forum flag")
 
 
+class TestDiscordGatewayResume(TestCase):
+    """A reconnect resumes the bot's gateway session instead of identifying anew."""
+
+    GATEWAY = "wss://gateway.discord.gg/?v=10&encoding=json"
+    READY = {
+        "op": 0,
+        "s": 7,
+        "t": "READY",
+        "d": {
+            "resume_gateway_url": "wss://gateway-resume.discord.gg",
+            "session_id": "abc",
+            "user": {"id": "42"},
+        },
+    }
+
+    def _factory(self):
+        from evennia.server.portal import discord
+
+        factory = discord.DiscordWebsocketServerFactory(MagicMock(), uid=1)
+        factory.gateway = self.GATEWAY
+        factory.ws_url = self.GATEWAY
+        factory._batched_timer = MagicMock()
+        return factory
+
+    def _client(self, factory):
+        client = factory.buildProtocol(None)
+        client._send_json = MagicMock()
+        return client
+
+    @staticmethod
+    def _feed(client, data):
+        client.onMessage(json.dumps(data).encode("utf-8"), False)
+
+    def _hello(self, client):
+        self._feed(client, {"op": 10, "d": {"heartbeat_interval": 41250}})
+        return client._send_json.call_args[0][0]
+
+    def test_a_new_socket_resumes_the_session(self):
+        factory = self._factory()
+        self._feed(self._client(factory), self.READY)
+
+        later = self._client(factory)
+        sent = self._hello(later)
+
+        self.assertEqual(sent["op"], 6)
+        self.assertEqual(sent["d"]["session_id"], "abc")
+        self.assertEqual(sent["d"]["s"], 7)
+        # the bot still knows its own messages, which it must not relay back
+        self.assertEqual(later.discord_id, "42")
+
+    def test_the_resume_address_carries_version_and_encoding(self):
+        from evennia.server.portal.discord import DISCORD_API_VERSION
+
+        factory = self._factory()
+        self._feed(self._client(factory), self.READY)
+
+        expected = f"wss://gateway-resume.discord.gg/?v={DISCORD_API_VERSION}&encoding=json"
+        self.assertEqual(factory.resume_url, expected)
+        # a socket that drops on its own reconnects there too
+        self.assertEqual(factory.ws_url, expected)
+
+    def test_a_deliberate_reconnect_closes_without_ending_the_session(self):
+        from evennia.server.portal.discord import RESUMABLE_CLOSE
+
+        factory = self._factory()
+        client = self._client(factory)
+        client.sendClose = MagicMock()
+        factory.bot = client
+        self._feed(client, self.READY)
+
+        factory.reconnect()
+
+        client.sendClose.assert_called_once_with(RESUMABLE_CLOSE)
+
+    def test_a_reconnect_without_a_session_closes_normally(self):
+        factory = self._factory()
+        client = self._client(factory)
+        client.sendClose = MagicMock()
+        factory.bot = client
+
+        factory.reconnect()
+
+        client.sendClose.assert_called_once_with(None)
+
+    def test_a_refused_session_makes_the_next_socket_identify(self):
+        factory = self._factory()
+        client = self._client(factory)
+        self._feed(client, self.READY)
+
+        with mock.patch.object(factory, "reconnect") as reconnect:
+            self._feed(client, {"op": 9, "d": False})
+        reconnect.assert_called_once()
+
+        self.assertIsNone(factory.session_id)
+        self.assertEqual(factory.last_sequence, 0)
+        self.assertIsNone(factory.resume_url)
+        self.assertEqual(factory.ws_url, self.GATEWAY)
+        self.assertEqual(self._hello(self._client(factory))["op"], 2)
+
+    def test_a_resumable_refusal_keeps_the_session(self):
+        factory = self._factory()
+        client = self._client(factory)
+        self._feed(client, self.READY)
+
+        with mock.patch.object(factory, "reconnect"):
+            self._feed(client, {"op": 9, "d": True})
+
+        self.assertEqual(self._hello(self._client(factory))["op"], 6)
+
+    def test_resumed_is_not_passed_on_as_an_event(self):
+        factory = self._factory()
+        self._feed(self._client(factory), self.READY)
+        later = self._client(factory)
+        later.data_in = MagicMock()
+
+        self._feed(later, {"op": 0, "s": 9, "t": "RESUMED", "d": None})
+
+        later.data_in.assert_not_called()
+        self.assertEqual(factory.last_sequence, 9)
+
+    def test_a_client_without_a_factory_keeps_its_own_state(self):
+        from evennia.server.portal.discord import DiscordClient
+
+        first = object.__new__(DiscordClient)
+        second = object.__new__(DiscordClient)
+        first.last_sequence = 5
+
+        self.assertEqual(first.last_sequence, 5)
+        self.assertEqual(second.last_sequence, 0)
+        self.assertIsNone(second.session_id)
+
+
 class TestWebclientGoingAwayAuth(TestCase):
     """GOING_AWAY (tab close) must clear the auto-login stamp, except on reboot."""
 
@@ -715,7 +847,20 @@ class TestWebclientGoingAwayAuth(TestCase):
         client.sessionhandler = MagicMock()
         client.sessionhandler._disconnect_all = disconnect_all
         client.sendClose = MagicMock()
+        client._session_bound = True
         return client
+
+    def test_a_socket_closed_before_its_session_started_keeps_the_stamp(self):
+        from evennia.server.portal.webclient import GOING_AWAY
+
+        client = self._client(disconnect_all=False)
+        client._session_bound = False
+        csession = self._CSession(webclient_authenticated_uid=42, webclient_authenticated_nonce=7)
+        client.get_client_session = lambda: csession
+
+        client.onClose(False, code=GOING_AWAY)
+
+        self.assertEqual(csession["webclient_authenticated_uid"], 42)
 
     def test_tab_close_clears_auto_login_stamp(self):
         from evennia.server.portal.webclient import GOING_AWAY
