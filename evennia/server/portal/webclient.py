@@ -77,6 +77,17 @@ _CLIENT_SESSIONS = mod_import(settings.SESSION_ENGINE).SessionStore
 # connection in its last `hello` reply, because an account alone cannot tell
 # two tabs apart. The token lives in the tab's sessionStorage and is replaced
 # on every takeover, so a copied tab cannot bounce a session between windows.
+# The browser also keeps the token of its last session where every tab can read
+# it. A tab with no token of its own (the player closed the tab, or reopened the
+# game from a home-screen icon) presents that one as a ``fallback``, which may
+# claim only a held session, never one a live connection carries.
+#
+# A tab that connects while it is hidden says so in its `hello`. If it resumes
+# nothing, its new session waits until the tab is shown (it says `visible`) or
+# sends anything for the game. A background tab or a phone that wakes for a
+# moment would otherwise log its character in for a socket about to drop again,
+# and out again when that drop's hold runs out. The waiting socket stays open
+# and pinged, with no session behind it.
 #
 # Every outbound JSON frame is stamped with a monotonic ``s`` (seq) and ``ts``
 # (the Portal's clock, in epoch milliseconds, when the frame was made) and kept
@@ -419,6 +430,11 @@ class WebSocketClient(WSProtocolBase, _BASE_SESSION_CLASS):
     _superseded = False
     #: The session is over and nothing may revive it.
     _ended = False
+    #: A hidden tab's new session waits for the tab to be shown.
+    _awaiting_visible = False
+    #: That tab's `hello`, delivered to its session once the session starts.
+    _deferred_hello = None
+    _deferred_at = None
     _hello_timer = None
     _hold_timer = None
     _opened_at = None
@@ -748,6 +764,59 @@ class WebSocketClient(WSProtocolBase, _BASE_SESSION_CLASS):
         self._session_bound = True
         self.sessionhandler.connect(self)
 
+    def _defer_session(self):
+        """Hold a hidden tab's new session back until the tab is shown.
+
+        Returns:
+            bool: Whether the session now waits. False when waiting is switched
+                off (``settings.WEBCLIENT_DEFER_HIDDEN``) or the socket already
+                has a session, or never will.
+
+        """
+        if (
+            not getattr(settings, "WEBCLIENT_DEFER_HIDDEN", True)
+            or self._session_bound
+            or self._link_lost
+            or self._superseded
+            or self._ended
+        ):
+            return False
+        self._cancel_timer("_hello_timer")
+        self._awaiting_visible = True
+        self._deferred_at = time.monotonic()
+        logger.log_info(
+            "webclient: hidden tab (uid %s) connected; its session waits until it is shown"
+            % getattr(self, "uid", None)
+        )
+        return True
+
+    def _start_deferred(self):
+        """Start the session a hidden tab's `hello` held back, now the tab is in use."""
+        if not self._awaiting_visible:
+            return
+        self._awaiting_visible = False
+        hello, self._deferred_hello = self._deferred_hello, None
+        waited = time.monotonic() - self._deferred_at if self._deferred_at else 0.0
+        self._connect_session()
+        if self._session_bound:
+            logger.log_info(
+                "webclient: hidden tab (uid %s) shown after %ds; its session starts"
+                % (getattr(self, "uid", None), waited)
+            )
+        if hello is not None and self._session_bound and self.wire_format:
+            # The hello's capabilities reach the session as they would have at
+            # once: straight after the connect.
+            kwargs = self.wire_format.decode_incoming(
+                hello, False, protocol_flags=self.protocol_flags
+            )
+            if kwargs:
+                self.data_in(**kwargs)
+
+    def _retire_token(self):
+        """Take this socket's resume token out of circulation, if it still owns it."""
+        if self.resume_token and _RESUMABLE.get(self.resume_token) is self:
+            del _RESUMABLE[self.resume_token]
+
     def _cancel_timer(self, name):
         """Cancel and forget one of this socket's pending timers."""
         timer = getattr(self, name, None)
@@ -793,11 +862,12 @@ class WebSocketClient(WSProtocolBase, _BASE_SESSION_CLASS):
             return
         self._ended = True
         self._held_until = None
+        self._awaiting_visible = False
+        self._deferred_hello = None
         self._cancel_timer("_hold_timer")
         self._cancel_timer("_hello_timer")
         _LIVE_SOCKETS.discard(self)
-        if self.resume_token and _RESUMABLE.get(self.resume_token) is self:
-            del _RESUMABLE[self.resume_token]
+        self._retire_token()
 
         if clear_browser_auth:
             csession = self.get_client_session()
@@ -847,6 +917,16 @@ class WebSocketClient(WSProtocolBase, _BASE_SESSION_CLASS):
         self._cancel_timer("_hello_timer")
         if self._superseded or self._ended:
             return
+        if not self._session_bound:
+            # Gone before its session started: it never sent a hello, or it was
+            # a hidden tab nobody showed. There is nothing to hold or end, and no
+            # sign-in of its own to clear.
+            self._ended = True
+            self._awaiting_visible = False
+            self._deferred_hello = None
+            self._retire_token()
+            self._log_link_down(code, clean, cause, "dropped before its session started")
+            return
         # Anything still queued for coalescing must reach the replay buffer
         # before the session is held, or a reconnect replays a hole.
         if getattr(self, "_batch_pending", None):
@@ -864,10 +944,6 @@ class WebSocketClient(WSProtocolBase, _BASE_SESSION_CLASS):
             # _end_session().
             self._log_link_down(code, clean, cause, "session ended")
             self.disconnect()
-        elif not self._session_bound:
-            # Gone before its session started: there is nothing to hold or end.
-            self._ended = True
-            self._log_link_down(code, clean, cause, "dropped before hello")
         elif self._hold(_resume_grace()):
             self._log_link_down(
                 code, clean, cause, "held %ds for a reconnect" % round(_resume_grace())
@@ -921,6 +997,7 @@ class WebSocketClient(WSProtocolBase, _BASE_SESSION_CLASS):
         if (
             not grace
             or not token
+            or not self._session_bound
             or _RESUMABLE.get(token) is not self
             or not (self.logged_in and self.uid)
             or getattr(self, "_disconnecting", False)
@@ -1000,14 +1077,21 @@ class WebSocketClient(WSProtocolBase, _BASE_SESSION_CLASS):
         resume (the Portal restarted, or the hold ran out) knows whether the
         same person is back, and so whether the log it saved is theirs to see.
 
+        A hidden tab (``hidden: true``) that resumes nothing is answered
+        ``deferred``: its session waits until the tab is shown.
+
         Args:
             raw (dict): the decoded client ``hello`` envelope.
 
         """
         resume = raw.get("resume")
         resumed = self._resume(resume if isinstance(resume, dict) else {})
+        deferred = False
         if resumed is None:
-            self._connect_session()
+            if raw.get("hidden") is True and self._defer_session():
+                deferred = True
+            else:
+                self._connect_session()
         reply = {
             "t": "hello",
             "protocol": "azaban.v1",
@@ -1015,6 +1099,8 @@ class WebSocketClient(WSProtocolBase, _BASE_SESSION_CLASS):
             "token": self._issue_resume_token(),
             "account": self._account_id(),
         }
+        if deferred:
+            reply["deferred"] = True
         if resumed and resumed["gap"]:
             reply["gap"] = True
         # Stamped last, so its seq is above every frame replayed above it and
@@ -1079,7 +1165,9 @@ class WebSocketClient(WSProtocolBase, _BASE_SESSION_CLASS):
                 nothing back: the client keeps its own copy of the output, and
                 one that has no cursor for it (it is a second tab of the same
                 account, and the copy was written by the first) would only be
-                sent lines it already has.
+                sent lines it already has. ``fallback: true`` marks a token
+                that is not the tab's own but the browser's last one, which
+                may claim only a held session.
 
         Returns:
             dict or None: ``{"replayed": int, "gap": bool}`` when this socket now
@@ -1087,6 +1175,7 @@ class WebSocketClient(WSProtocolBase, _BASE_SESSION_CLASS):
 
         """
         token = resume.get("token")
+        fallback = resume.get("fallback") is True
         if not isinstance(token, str) or not token or self._session_bound:
             # No claim, or this socket already started a session of its own (its
             # hello came after HELLO_WAIT_SECONDS): adopting now would orphan it.
@@ -1094,6 +1183,10 @@ class WebSocketClient(WSProtocolBase, _BASE_SESSION_CLASS):
         _enforce_hold_limits()
         old = _RESUMABLE.get(token)
         if old is None or old is self or old._ended or old._superseded:
+            return None
+        if fallback and not (old._link_lost and old._held_until is not None):
+            # The browser's last session is another tab's, and that tab still
+            # has it. A new tab starts its own.
             return None
         if not (self.uid and old.logged_in and old.uid == self.uid):
             # The token is not enough: the browser must be signed in as the
@@ -1116,9 +1209,16 @@ class WebSocketClient(WSProtocolBase, _BASE_SESSION_CLASS):
         else:
             replayed, gap = self._replay_since(resume.get("last_seq"))
         logger.log_info(
-            "webclient: session %s (uid %s) resumed on a new connection after %.1fs;"
+            "webclient: session %s (uid %s) resumed on a new connection%s after %.1fs;"
             " replayed %d frame(s)%s"
-            % (self.sessid, self.uid, offline, replayed, ", with a gap" if gap else "")
+            % (
+                self.sessid,
+                self.uid,
+                " in another tab" if fallback else "",
+                offline,
+                replayed,
+                ", with a gap" if gap else "",
+            )
         )
         return {"replayed": replayed, "gap": gap}
 
@@ -1256,6 +1356,14 @@ class WebSocketClient(WSProtocolBase, _BASE_SESSION_CLASS):
             kind = raw.get("t") if isinstance(raw, dict) else None
             if kind == "hello":
                 self._handle_client_hello(raw)
+                if self._awaiting_visible:
+                    # Its capabilities are for the session, which waits with them.
+                    self._deferred_hello = payload
+                    return
+            elif kind == "visible":
+                # Portal-local: the hidden tab is shown, so its session starts.
+                self._start_deferred()
+                return
             elif kind == "resume_reset":
                 # Client-side scrollback wipe. Portal-local, like `hello`: the
                 # server has no say in what this browser keeps on screen.
@@ -1264,6 +1372,8 @@ class WebSocketClient(WSProtocolBase, _BASE_SESSION_CLASS):
                 # Transport heartbeat: it neither starts a session nor reaches one.
                 self._send_pong(raw)
                 return
+        # Anything for the game means the tab is in use, shown or not.
+        self._start_deferred()
         # Any frame but a `hello` means this client is not resuming anything.
         self._connect_session()
 

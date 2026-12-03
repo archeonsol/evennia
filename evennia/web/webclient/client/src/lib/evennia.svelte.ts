@@ -29,6 +29,24 @@ const RECONNECT_MAX_MS = 30000;
 const PROBE_QUIET_MS = 25000;
 const PROBE_TIMEOUT_MS = 10000;
 const LIVENESS_TICK_MS = 5000;
+// A computer that sleeps stops this page's timers, and a socket that was open
+// when it went down is almost always dead when it wakes. A liveness tick that
+// comes this much later than it was due means the page slept, and the link is
+// checked at once. Only a shown page counts: a hidden one's timers are slowed
+// on purpose.
+const SLEEP_GAP_MS = 15000;
+
+// Frames the Portal answers itself. They are the only ones a page whose session
+// waits to be shown may send: anything for the game would start that session.
+const PORTAL_FRAMES = new Set(["hello", "ping", "visible"]);
+
+function pageHidden(): boolean {
+  return typeof document !== "undefined" && document.visibilityState === "hidden";
+}
+
+function validSeq(n: unknown): n is number {
+  return typeof n === "number" && Number.isFinite(n) && n >= 0;
+}
 
 // Close codes. 4000: this page gave up on a socket that stopped answering. It is
 // not 1000/1001, which end the session: the portal holds the session for the
@@ -78,6 +96,54 @@ function saveClientToken(token: string): void {
     sessionStorage.setItem(TOKEN_KEY, token);
   } catch {
     // Storage refused (private mode): resume still works for this page's life.
+  }
+}
+
+/** sessionStorage: this tab's name. It outlives a reload and nothing else. */
+export const TAB_KEY = "underspire.client.tab";
+
+/** This tab's name, made the first time it is asked for, or null without storage. */
+export function tabName(): string | null {
+  try {
+    let name = sessionStorage.getItem(TAB_KEY);
+    if (!name) {
+      name =
+        typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+          ? crypto.randomUUID()
+          : `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
+      sessionStorage.setItem(TAB_KEY, name);
+    }
+    return name;
+  } catch {
+    return null;
+  }
+}
+
+// The browser's last session: the token of the newest hello any tab here was
+// answered, and the tab it went to. A tab with no token of its own (the player
+// closed the tab, or reopened the game from a home-screen icon) presents it as
+// a `fallback`, and so takes back the session it left while the Portal still
+// holds it. The Portal grants a fallback only for a session no connection is
+// using, so tabs cannot take each other's live sessions with it.
+const LAST_KEY = "underspire.client.last";
+
+type LastSession = { token: string; tab: string | null };
+
+function loadLastSession(): LastSession | null {
+  try {
+    const raw = JSON.parse(localStorage.getItem(LAST_KEY) ?? "null");
+    if (!raw || typeof raw.token !== "string" || !raw.token) return null;
+    return { token: raw.token, tab: typeof raw.tab === "string" ? raw.tab : null };
+  } catch {
+    return null;
+  }
+}
+
+function saveLastSession(token: string): void {
+  try {
+    localStorage.setItem(LAST_KEY, JSON.stringify({ token, tab: tabName() }));
+  } catch {
+    // Storage refused: a new tab simply starts a session of its own.
   }
 }
 
@@ -137,6 +203,15 @@ export class AzabanConnection {
   // first hello reply: this page holds a saved copy it did not write the cursor
   // for (see seedResume).
   private noReplay = false;
+  // That saved copy: which tab wrote it, and the seq it reached.
+  private copyOf: { tab: string; seq: number } | null = null;
+  // A tab that connects while hidden waits for the Portal's answer before it
+  // counts as open (`helloHidden`). If the Portal holds its new session back
+  // (`deferred`), the page still reads as connecting and sends nothing for the
+  // game until it is shown.
+  private helloHidden = false;
+  private deferred = false;
+  private lastTick = 0;
   private skew = loadSkew();
   private helloSentAt = 0;
   // True between sending a hello and its reply: whatever arrives then is the
@@ -167,12 +242,16 @@ export class AzabanConnection {
    *   from.seq: the last seq the saved scrollback includes.
    *   from.replay: false to take the session over and be sent nothing, for a
    *     page whose saved copy was written by another tab.
+   *   from.copyOf: that other tab's name and the seq its copy reached. A page
+   *     that takes back that tab's session (see LAST_KEY) carries on from it.
    */
-  seedResume(from: { seq?: number; replay?: boolean }): void {
-    if (typeof from.seq === "number" && Number.isFinite(from.seq) && from.seq >= 0) {
-      this.lastSeq = from.seq;
-    }
+  seedResume(from: { seq?: number; replay?: boolean; copyOf?: { tab: string; seq: number } }): void {
+    if (validSeq(from.seq)) this.lastSeq = from.seq;
     if (from.replay === false) this.noReplay = true;
+    const copy = from.copyOf;
+    if (copy && typeof copy.tab === "string" && copy.tab && validSeq(copy.seq)) {
+      this.copyOf = { tab: copy.tab, seq: copy.seq };
+    }
   }
 
   /** The last server seq this page has applied: how far its scrollback is complete. */
@@ -264,7 +343,7 @@ export class AzabanConnection {
   request<T = any>(ns: string, action: string, data?: any, timeoutMs = 10000): Promise<T> {
     const seq = ++this.seq;
     return new Promise<T>((resolve, reject) => {
-      if (!this.ws || this.ws.readyState !== WebSocket.OPEN) {
+      if (!this.ws || this.ws.readyState !== WebSocket.OPEN || this.state !== "open") {
         reject(new RpcError("offline", `not connected (${ns}.${action})`));
         return;
       }
@@ -325,9 +404,11 @@ export class AzabanConnection {
   }
 
   private sendEnvelope(obj: Record<string, any>): void {
-    if (this.ws && this.ws.readyState === WebSocket.OPEN) {
-      this.ws.send(JSON.stringify(obj));
-    }
+    if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return;
+    // A hidden page's session may be waiting to be shown: anything for the game
+    // would start it, so only what the Portal answers itself goes out.
+    if ((this.helloHidden || this.deferred) && !PORTAL_FRAMES.has(obj.t)) return;
+    this.ws.send(JSON.stringify(obj));
   }
 
   private wsUrl(): string {
@@ -356,26 +437,28 @@ export class AzabanConnection {
       if (this.ws !== ws) return;
       this.everOpen = true;
       this.reconnectAttempt = 0;
-      this.state = "open";
       this.lastRx = Date.now();
       // Announce our capabilities (replaces the CLIENT_NARRATIVE flag).
-      const resume: Record<string, unknown> = { token: this.clientToken, last_seq: this.lastSeq };
-      if (this.noReplay) resume.replay = false;
-      this.helloSentAt = Date.now();
-      this.catchingUp = true;
-      this.sendEnvelope({
+      const hello: Record<string, unknown> = {
         t: "hello",
         client: "azaban-shell",
         caps: CLIENT_CAPS,
-        resume,
-      });
+        resume: this.resumeClaim(),
+      };
+      this.helloHidden = pageHidden();
+      if (this.helloHidden) hello.hidden = true;
+      this.helloSentAt = Date.now();
+      this.catchingUp = true;
+      this.sendEnvelope(hello);
       this.startLiveness();
-      this.handlers.get("connection_open")?.({ t: "connection_open" });
+      // A hidden page waits to hear whether its session waits too.
+      if (!this.helloHidden) this.markOpen();
     };
     ws.onclose = (ev: CloseEvent) => {
       if (this.ws !== ws) return; // a socket we already gave up on
       this.stopLiveness();
       this.catchingUp = false;
+      this.helloHidden = this.deferred = false;
       this.state = "closed";
       if (!this.manualClose && this.everOpen) {
         console.warn("azaban: websocket closed", ev.code, ev.reason || "(no reason)");
@@ -406,6 +489,43 @@ export class AzabanConnection {
       if (!env || typeof env !== "object") return;
       this.dispatch(env);
     };
+  }
+
+  /**
+   * The `resume` block of a hello: this tab's own token, or else the browser's
+   * last one as a fallback, with the place to replay from.
+   */
+  private resumeClaim(): Record<string, unknown> {
+    const resume: Record<string, unknown> = { token: this.clientToken, last_seq: this.lastSeq };
+    let noReplay = this.noReplay;
+    if (!this.clientToken) {
+      const last = loadLastSession();
+      if (last) {
+        resume.token = last.token;
+        resume.fallback = true;
+        if (this.copyOf && last.tab && this.copyOf.tab === last.tab) {
+          // The saved copy on screen is the one that tab wrote: carry on from it.
+          resume.last_seq = this.copyOf.seq;
+          noReplay = false;
+        }
+      }
+    }
+    if (noReplay) resume.replay = false;
+    return resume;
+  }
+
+  /** The socket carries a live session: say so, and run the connect handlers. */
+  private markOpen(): void {
+    this.state = "open";
+    this.handlers.get("connection_open")?.({ t: "connection_open" });
+  }
+
+  /** A page whose session waited is shown: start the session. */
+  private release(): void {
+    this.deferred = false;
+    this.sendEnvelope({ t: "visible" });
+    if (this.clientToken) saveLastSession(this.clientToken);
+    this.markOpen();
   }
 
   /** Fail any in-flight RPCs so callers don't hang across a disconnect. */
@@ -439,6 +559,16 @@ export class AzabanConnection {
       if (typeof env.ts === "number" && Number.isFinite(env.ts) && this.helloSentAt) {
         this.skew = env.ts - (this.helloSentAt + Date.now()) / 2;
         saveSkew(this.skew);
+      }
+      const askedHidden = this.helloHidden;
+      this.helloHidden = false;
+      this.deferred = askedHidden && env.deferred === true;
+      if (this.deferred) {
+        // Shown while the answer was on its way: start the session at once.
+        if (!pageHidden()) this.release();
+      } else {
+        if (this.clientToken) saveLastSession(this.clientToken);
+        if (askedHidden) this.markOpen();
       }
     } else if (typeof env.s === "number" && env.s > this.lastSeq) {
       // Track the highest server seq we've applied, for resume-on-reconnect.
@@ -503,7 +633,13 @@ export class AzabanConnection {
 
   private startLiveness(): void {
     this.stopLiveness();
-    this.livenessTimer = setInterval(() => this.probe(false), LIVENESS_TICK_MS);
+    this.lastTick = Date.now();
+    this.livenessTimer = setInterval(() => {
+      const now = Date.now();
+      const slept = !pageHidden() && now - this.lastTick > SLEEP_GAP_MS;
+      this.lastTick = now;
+      this.probe(slept);
+    }, LIVENESS_TICK_MS);
   }
 
   private stopLiveness(): void {
@@ -549,6 +685,8 @@ export class AzabanConnection {
     }
     this.ws = null;
     this.stopLiveness();
+    this.catchingUp = false;
+    this.helloHidden = this.deferred = false;
     this.state = "closed";
     this.failPending();
     this.reconnectAttempt = 0;
@@ -567,23 +705,34 @@ export class AzabanConnection {
     document.addEventListener("visibilitychange", () => {
       if (document.visibilityState === "visible") wake();
     });
+    // Page Lifecycle: a page the browser froze in the background is thawed.
+    document.addEventListener("resume", wake);
   }
 
   /**
    * The tab is visible again, the network is back, or the page came out of the
-   * back-forward cache. A phone that slept may be holding a dead socket, or
-   * sitting out a long backoff: probe the one, cut the other short.
+   * back-forward cache or a freeze. A phone that slept may be holding a dead
+   * socket, or sitting out a long backoff: probe the one, cut the other short.
+   * A shown page whose session waited starts it.
    */
   private wake(): void {
     if (this.manualClose) return;
-    if (this.ws && this.ws.readyState === WebSocket.OPEN) {
+    const ws = this.ws;
+    if (ws && ws.readyState === WebSocket.OPEN) {
+      if (this.deferred && !pageHidden()) this.release();
       this.probe(true);
-    } else if (this.reconnectTimer) {
+      return;
+    }
+    if (ws && ws.readyState === WebSocket.CONNECTING) return;
+    // Waiting out a backoff, or holding a socket that closed without a word.
+    if (this.reconnectTimer) {
       clearTimeout(this.reconnectTimer);
       this.reconnectTimer = null;
-      this.reconnectAttempt = 0;
-      this.open();
+    } else if (!ws) {
+      return;
     }
+    this.reconnectAttempt = 0;
+    this.open();
   }
 }
 

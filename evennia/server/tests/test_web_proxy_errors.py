@@ -120,6 +120,8 @@ class TestUpstreamUnavailable(IsolatedAsyncioTestCase):
         self.assertFalse(forwarded)
         self.assertIn(b"http/1.1 503", writer.wire())
         self.assertIn(b"retry-after: 5", writer.wire())
+        # A browser loads the page again by itself; Retry-After alone does nothing there.
+        self.assertIn(b"refresh: 5", writer.wire())
         trace.assert_not_called()
         warn.assert_called_once()
         line = warn.call_args.args[0]
@@ -161,6 +163,7 @@ class TestUpstreamUnavailable(IsolatedAsyncioTestCase):
         self.assertFalse(forwarded)
         self.assertIn(b"http/1.1 502", writer.wire())
         self.assertNotIn(b"retry-after", writer.wire())
+        self.assertNotIn(b"refresh", writer.wire())
         trace.assert_called_once()
         warn.assert_not_called()
 

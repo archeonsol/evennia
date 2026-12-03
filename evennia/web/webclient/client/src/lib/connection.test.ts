@@ -53,16 +53,22 @@ class FakeSocket {
 const latest = () => FakeSocket.made[FakeSocket.made.length - 1];
 const listeners: Record<string, (e?: any) => void> = {};
 let storage: Map<string, string>;
+let local: Map<string, string>;
 let visibility = "visible";
 
 beforeEach(() => {
   vi.useFakeTimers();
   FakeSocket.made = [];
   storage = new Map();
+  local = new Map();
   vi.stubGlobal("WebSocket", FakeSocket);
   vi.stubGlobal("sessionStorage", {
     getItem: (k: string) => storage.get(k) ?? null,
     setItem: (k: string, v: string) => void storage.set(k, v),
+  });
+  vi.stubGlobal("localStorage", {
+    getItem: (k: string) => local.get(k) ?? null,
+    setItem: (k: string, v: string) => void local.set(k, v),
   });
   vi.stubGlobal("location", { protocol: "https:", hostname: "example.test" });
   vi.stubGlobal("navigator", { userAgent: "vitest" });
@@ -367,6 +373,213 @@ describe("the time of a frame", () => {
       frames: [{ t: "text", html: "a" }, { t: "text", html: "b", ts: 1_699_999_998_000 }],
     });
     expect(seen).toEqual([1_699_999_999_000, 1_699_999_998_000]);
+  });
+});
+
+describe("a tab that connects while hidden", () => {
+  afterEach(() => {
+    visibility = "visible";
+  });
+
+  function hiddenConnection() {
+    visibility = "hidden";
+    const conn = new AzabanConnection();
+    const opened = vi.fn();
+    conn.on("connection_open", opened);
+    conn.init();
+    latest().accept();
+    return { conn, opened };
+  }
+
+  it("says so in its hello, and is not open until the portal answers", () => {
+    const { conn, opened } = hiddenConnection();
+    expect(latest().sent[0]).toMatchObject({ t: "hello", hidden: true });
+    expect(conn.state).toBe("connecting");
+    expect(opened).not.toHaveBeenCalled();
+  });
+
+  it("opens as usual when the portal starts its session anyway", () => {
+    const { conn, opened } = hiddenConnection();
+    latest().receive({ t: "hello", s: 1, resumed: true, token: "T2" });
+    expect(conn.state).toBe("open");
+    expect(opened).toHaveBeenCalledTimes(1);
+  });
+
+  it("sends nothing for the game while its session waits", async () => {
+    const { conn, opened } = hiddenConnection();
+    latest().receive({ t: "hello", s: 1, resumed: false, token: "T2", deferred: true });
+    const sent = latest().sent.length;
+    conn.sendCommand("look");
+    conn.sendOobRaw("webclient_options", [], { SCREENREADER: true });
+    expect(latest().sent.length).toBe(sent);
+    await expect(conn.request("chat", "sync")).rejects.toMatchObject({ code: "offline" });
+    expect(conn.state).toBe("connecting");
+    expect(opened).not.toHaveBeenCalled();
+  });
+
+  it("starts its session when it is shown", () => {
+    const { conn, opened } = hiddenConnection();
+    latest().receive({ t: "hello", s: 1, resumed: false, token: "T2", deferred: true });
+    visibility = "visible";
+    listeners.visibilitychange?.();
+    expect(latest().sent.map((f) => f.t)).toContain("visible");
+    expect(conn.state).toBe("open");
+    expect(opened).toHaveBeenCalledTimes(1);
+    conn.sendCommand("look");
+    expect(latest().sent.at(-1)).toEqual({ t: "cmd", line: "look" });
+  });
+
+  it("starts it at once when it was shown before the answer came", () => {
+    const { conn, opened } = hiddenConnection();
+    visibility = "visible";
+    latest().receive({ t: "hello", s: 1, resumed: false, token: "T2", deferred: true });
+    expect(latest().sent.map((f) => f.t)).toContain("visible");
+    expect(conn.state).toBe("open");
+    expect(opened).toHaveBeenCalledTimes(1);
+  });
+
+  it("stays waiting when the network comes back while it is still hidden", () => {
+    const { conn } = hiddenConnection();
+    latest().receive({ t: "hello", s: 1, resumed: false, token: "T2", deferred: true });
+    listeners.online?.();
+    expect(latest().sent.map((f) => f.t)).not.toContain("visible");
+    expect(conn.state).toBe("connecting");
+  });
+
+  it("does not leave its close to start the session", () => {
+    const { conn } = hiddenConnection();
+    latest().receive({ t: "hello", s: 1, resumed: false, token: "T2", deferred: true });
+    conn.close();
+    expect(latest().sent.map((f) => f.t)).not.toContain("websocket_close");
+  });
+
+  it("is open from the start when it connects while shown", () => {
+    const conn = new AzabanConnection();
+    conn.init();
+    latest().accept();
+    expect(latest().sent[0].hidden).toBeUndefined();
+    expect(conn.state).toBe("open");
+  });
+});
+
+describe("the browser's last session", () => {
+  afterEach(() => {
+    visibility = "visible";
+  });
+
+  const last = () => JSON.parse(local.get("underspire.client.last") ?? "null");
+
+  it("is recorded with each hello, with the tab it went to", () => {
+    connected("T1");
+    expect(last()).toEqual({ token: "T1", tab: storage.get("underspire.client.tab") });
+    expect(last().tab).toBeTruthy();
+  });
+
+  it("is offered as a fallback by a tab with no token of its own", () => {
+    local.set("underspire.client.last", JSON.stringify({ token: "L1", tab: "other" }));
+    const conn = new AzabanConnection();
+    conn.init();
+    latest().accept();
+    expect(latest().sent[0].resume).toEqual({ token: "L1", last_seq: 0, fallback: true });
+  });
+
+  it("is not offered by a tab that has its own token", () => {
+    local.set("underspire.client.last", JSON.stringify({ token: "L1", tab: "other" }));
+    storage.set("underspire.client.token", "T1");
+    const conn = new AzabanConnection();
+    conn.init();
+    latest().accept();
+    expect(latest().sent[0].resume).toEqual({ token: "T1", last_seq: 0 });
+  });
+
+  it("carries on from the saved copy that tab wrote", () => {
+    local.set("underspire.client.last", JSON.stringify({ token: "L1", tab: "other" }));
+    const conn = new AzabanConnection();
+    conn.seedResume({ replay: false, copyOf: { tab: "other", seq: 40 } });
+    conn.init();
+    latest().accept();
+    expect(latest().sent[0].resume).toEqual({ token: "L1", last_seq: 40, fallback: true });
+  });
+
+  it("asks for nothing back over a saved copy some other tab wrote", () => {
+    local.set("underspire.client.last", JSON.stringify({ token: "L1", tab: "other" }));
+    const conn = new AzabanConnection();
+    conn.seedResume({ replay: false, copyOf: { tab: "third", seq: 40 } });
+    conn.init();
+    latest().accept();
+    expect(latest().sent[0].resume).toEqual({
+      token: "L1",
+      last_seq: 0,
+      fallback: true,
+      replay: false,
+    });
+  });
+
+  it("is not replaced by a hidden tab whose session waits, until it is shown", () => {
+    local.set("underspire.client.last", JSON.stringify({ token: "L1", tab: "other" }));
+    visibility = "hidden";
+    const conn = new AzabanConnection();
+    conn.init();
+    latest().accept();
+    latest().receive({ t: "hello", s: 1, resumed: false, token: "T9", deferred: true });
+    expect(last().token).toBe("L1");
+    visibility = "visible";
+    listeners.visibilitychange?.();
+    expect(last().token).toBe("T9");
+    expect(conn.state).toBe("open");
+  });
+
+  it("is ignored when it cannot be read", () => {
+    local.set("underspire.client.last", "{not json");
+    const conn = new AzabanConnection();
+    conn.init();
+    latest().accept();
+    expect(latest().sent[0].resume).toEqual({ token: null, last_seq: 0 });
+  });
+});
+
+describe("a computer that slept", () => {
+  afterEach(() => {
+    visibility = "visible";
+  });
+
+  it("checks the link at the first tick after it wakes", () => {
+    connected();
+    const sock = latest();
+    vi.setSystemTime(Date.now() + 120_000);
+    sock.receive({ t: "text", s: 5, html: "x" });
+    const before = sock.sent.length;
+    vi.advanceTimersByTime(5000);
+    expect(sock.sent.length).toBe(before + 1);
+    expect(sock.sent.at(-1)?.t).toBe("ping");
+  });
+
+  it("does not count a hidden tab's slowed timers as sleep", () => {
+    connected();
+    const sock = latest();
+    visibility = "hidden";
+    vi.setSystemTime(Date.now() + 120_000);
+    sock.receive({ t: "text", s: 5, html: "x" });
+    const before = sock.sent.length;
+    vi.advanceTimersByTime(5000);
+    expect(sock.sent.length).toBe(before);
+  });
+
+  it("checks the link when a frozen page is thawed", () => {
+    connected();
+    const sock = latest();
+    const before = sock.sent.length;
+    listeners.resume?.();
+    expect(sock.sent.length).toBe(before + 1);
+    expect(sock.sent.at(-1)?.t).toBe("ping");
+  });
+
+  it("reconnects a page whose socket closed without a close event", () => {
+    connected();
+    const sock = latest();
+    sock.readyState = FakeSocket.CLOSED;
+    listeners.pageshow?.({ persisted: true });
+    expect(latest()).not.toBe(sock);
   });
 });
 

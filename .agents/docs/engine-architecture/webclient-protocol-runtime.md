@@ -17,10 +17,11 @@ The client opens with `hello` carrying `caps` and a `resume` block (`token`,
 `last_seq`). The Portal does not connect a shell socket to the Server until that
 `hello` arrives (at most `HELLO_WAIT_SECONDS`, 5), because a socket that resumes
 a session must never reach the Server as a new connection. Other wire formats
-connect on open.
+connect on open. A `hidden` hello that resumes nothing waits for `visible`
+([`webclient-waking-tabs.md`](webclient-waking-tabs.md)).
 
 The server replies with its own `hello` (`{protocol, resumed, token, account,
-gap?}`) **after** any replayed frames and stamped last, so its `s` is above
+gap?, deferred?}`) **after** any replayed frames and stamped last, so its `s` is above
 everything it replayed. `token` is the resume token for the client's next
 reconnect. `account` is the account the browser is signed in as (null when it is
 not): it tells a client that could not resume the same person coming back from the

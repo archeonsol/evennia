@@ -311,8 +311,8 @@ class ReverseProxy:
             writer (asyncio.StreamWriter): The client-facing socket.
             code (int): The HTTP status code to send.
             reason (bytes): One line of body text.
-            retry_after (int, optional): Seconds to put in a ``Retry-After``
-                header, for a failure that is expected to pass.
+            retry_after (int, optional): Seconds to put in the ``Retry-After``
+                and ``Refresh`` headers, for a failure that is expected to pass.
         """
 
         try:
@@ -323,6 +323,11 @@ class ReverseProxy:
             ]
             if retry_after is not None:
                 headers.append((b"retry-after", str(int(retry_after)).encode()))
+                # Retry-After alone does nothing in a browser. Refresh loads a page
+                # again by itself after that long, so a player who opened a page while
+                # the Server restarts gets it once the Server is back; a script's own
+                # request ignores the header.
+                headers.append((b"refresh", str(int(retry_after)).encode()))
             frames = conn.send(h11.Response(status_code=code, headers=headers))
             frames += conn.send(h11.Data(data=body))
             frames += conn.send(h11.EndOfMessage())

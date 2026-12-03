@@ -605,6 +605,153 @@ class TestHandshake(_ContinuityBase):
         self.assertNotIn("s", sock.frames[-1])
 
 
+class TestHiddenTab(_ContinuityBase):
+    """A tab that connects while hidden starts no session until it is shown.
+
+    A background tab, or a phone that wakes for a moment, would otherwise log its
+    character in for a socket about to drop, and out again when the hold ran out.
+    """
+
+    def _hidden(self, browser=None, token=None):
+        sock = self._socket(browser if browser is not None else _signed_in())
+        sock.onOpen()
+        sock.onMessage(
+            json.dumps(
+                {
+                    "t": "hello",
+                    "caps": {"batching": True},
+                    "hidden": True,
+                    "resume": {"token": token, "last_seq": 0},
+                }
+            ).encode(),
+            False,
+        )
+        return sock, sock.frames[-1]
+
+    def _inputs(self):
+        """The input names the Portal sent on to the Server, in order."""
+        return [name for c in self.link.send_MsgPortal2Server.mock_calls for name in c.kwargs]
+
+    def test_a_hidden_tab_starts_no_session(self):
+        _sock, reply = self._hidden()
+        self.assertTrue(reply["deferred"])
+        self.assertFalse(reply["resumed"])
+        self.assertEqual(self._ops(), [])
+        self.link.send_MsgPortal2Server.assert_not_called()
+
+    def test_its_session_starts_when_it_is_shown(self):
+        sock, _reply = self._hidden()
+        sock.onMessage(json.dumps({"t": "visible"}).encode(), False)
+        self.assertIn(amp.PCONN, self._ops())
+        # The hello's capabilities reach the session too.
+        self.assertEqual(self._inputs(), ["azaban_hello"])
+
+    def test_a_second_visible_changes_nothing(self):
+        sock, _reply = self._hidden()
+        sock.onMessage(json.dumps({"t": "visible"}).encode(), False)
+        sock.onMessage(json.dumps({"t": "visible"}).encode(), False)
+        self.assertEqual(self._ops().count(amp.PCONN), 1)
+        self.assertEqual(self._inputs(), ["azaban_hello"])
+
+    def test_anything_for_the_game_starts_it_too(self):
+        sock, _reply = self._hidden()
+        sock.onMessage(json.dumps({"t": "cmd", "line": "look"}).encode(), False)
+        self.assertIn(amp.PCONN, self._ops())
+        self.assertEqual(self._inputs(), ["azaban_hello", "text"])
+
+    def test_a_heartbeat_does_not_start_it(self):
+        sock, _reply = self._hidden()
+        sock.onMessage(json.dumps({"t": "ping", "n": 1}).encode(), False)
+        self.assertEqual(self._ops(), [])
+
+    def test_the_hello_wait_does_not_start_it(self):
+        sock, _reply = self._hidden()
+        self.assertIsNone(sock._hello_timer)
+        self.assertTrue(sock._awaiting_visible)
+
+    def test_a_hidden_tab_that_closes_leaves_nothing_behind(self):
+        browser = _signed_in()
+        sock, reply = self._hidden(browser)
+        sock.onClose(True, 1001, "")
+        self.assertTrue(sock._ended)
+        self.assertIsNone(sock._held_until)
+        self.assertNotIn(reply["token"], webclient_mod._RESUMABLE)
+        self.assertEqual(self._ops(), [])
+        # It never had a session, so it has no sign-in of its own to end.
+        self.assertEqual(browser["webclient_authenticated_uid"], 7)
+
+    def test_its_reload_starts_a_session_of_its_own(self):
+        browser = _signed_in()
+        sock, reply = self._hidden(browser)
+        sock.onClose(True, 1001, "")
+        new = self._socket(browser, host="198.51.100.9")
+        new.onOpen()
+        self.assertFalse(self._hello(new, token=reply["token"])["resumed"])
+        self.assertIn(amp.PCONN, self._ops())
+
+    def test_a_hidden_tab_still_takes_its_held_session_back(self):
+        browser = _signed_in()
+        old = self._connected(browser)
+        old.connectionLost("gone")
+        _sock, reply = self._hidden(browser, token=old.resume_token)
+        self.assertTrue(reply["resumed"])
+        self.assertNotIn("deferred", reply)
+
+    @patch.object(webclient_mod.settings, "WEBCLIENT_DEFER_HIDDEN", False, create=True)
+    def test_waiting_can_be_switched_off(self):
+        _sock, reply = self._hidden()
+        self.assertNotIn("deferred", reply)
+        self.assertIn(amp.PCONN, self._ops())
+
+
+class TestFallbackClaim(_ContinuityBase):
+    """A tab with no token of its own may claim the browser's last session, if it is held."""
+
+    def test_a_new_tab_takes_over_the_held_session(self):
+        browser = _signed_in()
+        old = self._connected(browser)
+        self._say(old, "before the drop")
+        old.connectionLost("gone")
+        self._say(old, "while you were away")
+        new = self._socket(browser, host="198.51.100.9")
+        new.onOpen()
+        ops = len(self._ops())
+        reply = self._hello(new, token=old.resume_token, fallback=True)
+        self.assertTrue(reply["resumed"])
+        self.assertEqual(new.sessid, old.sessid)
+        self.assertNotIn(amp.PCONN, self._ops()[ops:])
+        self.assertNotIn(amp.PDISCONN, self._ops()[ops:])
+        # A page with no saved copy is sent the whole window.
+        self.assertEqual(self._texts(new), ["before the drop", "while you were away"])
+
+    def test_a_closed_tab_reopened_at_once_takes_it_back(self):
+        browser = _signed_in()
+        old = self._connected(browser)
+        old.onClose(True, 1001, "")
+        new = self._socket(browser, host="198.51.100.9")
+        new.onOpen()
+        self.assertTrue(self._hello(new, token=old.resume_token, fallback=True)["resumed"])
+
+    def test_it_cannot_take_a_session_another_tab_is_using(self):
+        browser = _signed_in()
+        live = self._connected(browser)
+        new = self._socket(browser, host="198.51.100.9")
+        new.onOpen()
+        reply = self._hello(new, token=live.resume_token, fallback=True)
+        self.assertFalse(reply["resumed"])
+        self.assertFalse(live._superseded)
+        self.assertIs(self.handler.get(live.sessid), live)
+        self.assertIn(amp.PCONN, self._ops())
+
+    def test_another_account_cannot_claim_it(self):
+        old = self._connected(_signed_in(uid=7))
+        old.connectionLost("gone")
+        new = self._socket(_signed_in(uid=8), host="198.51.100.9")
+        new.onOpen()
+        self.assertFalse(self._hello(new, token=old.resume_token, fallback=True)["resumed"])
+        self.assertIsNotNone(old._held_until)
+
+
 class TestKeepalive(_ContinuityBase):
     """The portal pings every socket and drops the ones that went silent."""
 

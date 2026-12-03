@@ -1,3 +1,5 @@
+import threading
+import time
 import unittest
 from unittest.mock import MagicMock, patch
 
@@ -326,6 +328,124 @@ class TestWeeklyLogFileRecovery(unittest.TestCase):
         self.logfile.write("two\n")
 
         self.assertEqual(self._read(), "one\ntwo\n")
+
+
+class _GatedFile:
+    """A log file whose writes wait at a gate the test opens."""
+
+    name = "gated.log"
+
+    def __init__(self):
+        self.gate = threading.Event()
+        self.entered = threading.Event()
+        self.written = []
+
+    def write(self, data):
+        self.entered.set()
+        self.gate.wait(5)
+        self.written.append(data)
+
+    def flush(self):
+        pass
+
+
+def _wait_for(check, seconds=5.0):
+    deadline = time.monotonic() + seconds
+    while not check():
+        if time.monotonic() > deadline:
+            raise AssertionError("timed out waiting for the log writer")
+        time.sleep(0.001)
+
+
+class TestQueuedLogFile(unittest.TestCase):
+    """The process log is written on a thread of its own: logging never waits on the disk."""
+
+    def test_writes_return_while_the_disk_is_stuck(self):
+        gated = _GatedFile()
+        front = logger.QueuedLogFile(gated)
+        started = time.monotonic()
+        for n in range(100):
+            front.write(f"line {n}\n")
+        self.assertLess(time.monotonic() - started, 1.0)
+        gated.gate.set()
+        front.close()
+        self.assertEqual("".join(gated.written), "".join(f"line {n}\n" for n in range(100)))
+
+    def test_lines_are_written_in_batches(self):
+        gated = _GatedFile()
+        front = logger.QueuedLogFile(gated)
+        front.write("first\n")
+        gated.entered.wait(5)
+        for n in range(10):
+            front.write(f"{n}\n")
+        gated.gate.set()
+        front.close()
+        self.assertEqual(gated.written, ["first\n", "".join(f"{n}\n" for n in range(10))])
+
+    def test_a_full_queue_drops_lines_and_says_how_many(self):
+        gated = _GatedFile()
+        front = logger.QueuedLogFile(gated, maxlines=3)
+        front.write("first\n")
+        gated.entered.wait(5)
+        for n in range(5):
+            front.write(f"x{n}\n")
+        gated.gate.set()
+        front.close()
+        text = "".join(gated.written)
+        self.assertIn("first\nx0\nx1\nx2\n", text)
+        self.assertNotIn("x3", text)
+        self.assertRegex(text, r"\[!!\] The log writer fell behind and dropped 2 line\(s\)\.\n$")
+
+    def test_a_failed_write_does_not_stop_the_writer(self):
+        import io
+
+        written, calls = [], []
+
+        class Broken:
+            name = "broken.log"
+
+            def write(self, data):
+                calls.append(data)
+                if len(calls) == 1:
+                    raise OSError("disk full")
+                written.append(data)
+
+            def flush(self):
+                pass
+
+        with patch("sys.stderr", new_callable=io.StringIO) as stderr:
+            front = logger.QueuedLogFile(Broken())
+            front.write("lost\n")
+            _wait_for(lambda: calls)
+            front.write("kept\n")
+            front.close()
+        self.assertEqual(written, ["kept\n"])
+        self.assertIn("OSError: disk full", stderr.getvalue())
+
+    def test_close_gives_up_on_a_stuck_writer(self):
+        gated = _GatedFile()
+        front = logger.QueuedLogFile(gated)
+        front.write("stuck\n")
+        gated.entered.wait(5)
+        started = time.monotonic()
+        front.close(timeout=0.2)
+        self.assertLess(time.monotonic() - started, 2.0)
+        gated.gate.set()
+
+    def test_it_writes_through_to_a_real_log_file(self):
+        import os
+        import shutil
+        import tempfile
+
+        tmpdir = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, tmpdir, ignore_errors=True)
+        logfile = logger.WeeklyLogFile("server.log", tmpdir)
+        self.addCleanup(logfile.close)
+        observer = logger.GetServerLogObserver()(logger.QueuedLogFile(logfile))
+        observer({"log_format": "hello {who}", "who": "there", "log_time": 0})
+        observer.observer._outFile.close()
+        with open(os.path.join(tmpdir, "server.log")) as fil:
+            self.assertRegex(fil.read(), r"hello there\n$")
 
 
 class TestThrottledLogObserver(unittest.TestCase):

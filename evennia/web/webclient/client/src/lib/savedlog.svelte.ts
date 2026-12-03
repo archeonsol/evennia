@@ -29,7 +29,7 @@
 // command that carries a password. The staff Activity feed and the NPC
 // terminals never reach the scrollback, so they are not here to be saved.
 
-import { connection } from "./evennia.svelte";
+import { TAB_KEY, connection } from "./evennia.svelte";
 import {
   LIMITS,
   LogStore,
@@ -62,8 +62,6 @@ const FAILURES_MAX = 3;
 export const POINTER_KEY = "underspire.log.last";
 /** localStorage: this device has been told once that the log is kept on it. */
 export const TOLD_KEY = "underspire.log.told";
-/** sessionStorage: this tab's name. It outlives a reload and nothing else. */
-const TAB_KEY = "underspire.client.tab";
 const LOCK_PREFIX = "underspire.log.";
 
 /**
@@ -250,9 +248,12 @@ export class SavedLog {
       this.staged = staged;
       this.firstK = staged.meta.firstK;
       // Only the tab that wrote the saved place may use it. Any other tab holds
-      // lines it was not sent the matching place for, and is sent none.
+      // lines it was not sent the matching place for, and is sent none, unless
+      // it takes back the very session that tab had.
       connection.seedResume(
-        staged.meta.tab === this.tab() ? { seq: staged.meta.seq } : { replay: false },
+        staged.meta.tab === this.tab()
+          ? { seq: staged.meta.seq }
+          : { replay: false, copyOf: { tab: staged.meta.tab, seq: staged.meta.seq } },
       );
     } catch {
       // The page carries on without a saved log.

@@ -25,6 +25,44 @@ matching release procedure.
 
 ---
 
+## 6.0.0+underspire.356: Connections hold through drops, restarts and stalls
+
+A connection audit of production on Dec 3 read nine days of Portal log (Nov 23 to Dec 2). Web links died young and abruptly: 2,819 unclean closes, half of them on links under 82 seconds old, and 663 more cut by the keepalive after a tab had said nothing for 60 seconds, which is what a background tab does when the browser throttles its timers. Every drop held its character for the resume grace, and 2,727 holds ran out, each one signed in. The Discord bridge reconnected 103 times and never resumed its gateway session: it identified anew every time. On the Server, live stall dumps came to 214,696 warning lines in two days, and one log write held the loop for 5.2 seconds.
+
+### Engine
+
+- **Discord gateway resume** ([`discord.py`](evennia/server/portal/discord.py)). The gateway session (`session_id`, `last_sequence`, `discord_id`) lives on the factory, so a new socket resumes it instead of identifying again. Before, every reconnect built a new `DiscordClient` that started without them.
+- A deliberate reconnect closes with code 4000, which leaves the session open for the next socket. The resume address carries `?v=` and `encoding=json` like the first address. `RESUMED` is logged, not passed on as an event. An invalid session that cannot be resumed is forgotten (`forget_session`), so the next socket identifies.
+- **A hidden tab waits to be shown** ([`webclient.py`](evennia/server/portal/webclient.py), [`evennia.svelte.ts`](evennia/web/webclient/client/src/lib/evennia.svelte.ts)). A tab that connects while hidden says so in its `hello`. If it resumes nothing, its new session waits until the tab sends `visible` or anything for the game. The socket stays open and pinged meanwhile, with no session behind it. A background tab, or a phone that wakes for a moment, no longer logs its character in for a socket about to drop, and out again when that drop's hold runs out.
+- **Fallback resume.** The browser keeps the token of its last session where every tab can read it. A tab with no token of its own (the player closed the tab, or reopened the game from a home-screen icon) presents that token with `fallback: true`. A fallback may claim only a held session of the same account, never one a live connection carries.
+- A socket that closes before its session started (a hidden tab nobody showed) leaves the browser's sign-in alone: there is no session to hold or end.
+- **Wake checks in the client.** On a shown page, a liveness tick more than 15 seconds late means the computer slept, and the link is probed at once; a hidden page's timers are slowed on purpose and do not count. A page the browser froze in the background and thawed (the Page Lifecycle `resume` event) checks its link as a tab that is shown again does. A page whose session waits sends only frames the Portal answers itself (`hello`, `ping`, `visible`).
+- A saved copy of the scrollback names the tab that wrote it, so a tab that takes that tab's session back carries on from the copy's sequence number.
+- **Refresh while the Server is down** ([`web_proxy.py`](evennia/server/portal/web_proxy.py)). The 502, 503 or 504 the Portal sends when the Server does not answer carries `Refresh: 5` next to `Retry-After: 5`. `Retry-After` alone does nothing in a browser. `Refresh` makes a page opened during a restart load again by itself; a script's own request ignores it.
+- **Queued log writes** ([`logger.py`](evennia/utils/logger.py) `QueuedLogFile`, [`asyncio_bootstrap.py`](evennia/server/asyncio_bootstrap.py)). The Portal's and Server's log files are written by one thread per file from a queue, so a slow disk, a rotation or a burst of lines never holds up the loop. `write` returns at once. The writer writes up to 500 lines at a time and flushes once per batch. Past 20,000 waiting lines a line is dropped and counted, and the count is written as a line of its own. An exiting process drains the queue for at most 5 seconds.
+- **One stall dump per place** ([`reactor_watchdog.py`](evennia/utils/reactor_watchdog.py)). A place whose live stack was dumped is not dumped again for ten minutes, and at most 256 places are remembered. The one-line stall warning still names the place every time. A dump keeps the innermost 40 frames of the loop's stack.
+- The shell bundle ([`shell.js`](evennia/web/static/webclient/shell/shell.js)) is rebuilt with the client that sends `hidden` and `visible`.
+- Agent docs: [`webclient-waking-tabs.md`](.agents/docs/engine-architecture/webclient-waking-tabs.md) is new; the webclient protocol and session continuity pages are updated.
+
+### Settings
+
+- `WEBCLIENT_DEFER_HIDDEN` (new, default `True`): whether a tab that connects while hidden waits until it is shown before its session starts.
+
+### Migration
+
+No code change is required.
+
+### Tests
+
+- [`test_webclient_resume.py`](evennia/server/portal/test_webclient_resume.py): `TestHiddenTab` (a hidden tab starts no session; `visible` or anything for the game starts it; a heartbeat or the hello wait does not; a hidden tab still takes its held session back; the setting turns it off) and `TestFallbackClaim` (a new tab takes over a held session; it cannot take one another tab is using, nor another account's).
+- [`tests.py`](evennia/server/portal/tests.py): `TestDiscordGatewayResume` (resume on a new socket, the resume address, close codes, refused and resumable sessions, `RESUMED`, a client without a factory) and the kept sign-in stamp.
+- [`test_logger.py`](evennia/utils/tests/test_logger.py) `TestQueuedLogFile`: writes return while the disk is stuck, lines are written in batches, a full queue counts its drops, a failed write does not stop the writer, `close` gives up on a stuck writer, a real log file is written through.
+- [`test_reactor_watchdog.py`](evennia/utils/tests/test_reactor_watchdog.py): a place already dumped is not dumped again for a while, the places remembered are capped, only the innermost frames are dumped.
+- [`test_web_proxy_errors.py`](evennia/server/tests/test_web_proxy_errors.py): `Refresh` comes with `Retry-After` and with nothing else.
+- [`connection.test.ts`](evennia/web/webclient/client/src/lib/connection.test.ts): a tab that connects while hidden, the browser's last session as a fallback, and a computer that slept. [`savedlog.test.ts`](evennia/web/webclient/client/src/lib/savedlog.test.ts): a saved copy names the tab that wrote it.
+
+---
+
 ## 6.0.0+underspire.355: A repeated failure is written once, then counted
 
 `log_err` and `log_trace` wrote every call in full. A system that failed on every tick logged a full traceback on every fire, and an outage that every caller shares (a database file the process can no longer open) made all of them do it at once. On a local server on Nov 24 that came to about 1,400 lines a second. The size cap from `.349` kept the disk from filling, but the file sat at its cap and dropped every later line, eight days of log, including anything else that went wrong. Every earlier log fix worked on the file; none limited how many identical lines reach it.

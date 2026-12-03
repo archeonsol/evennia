@@ -1,8 +1,8 @@
 # Azaban: session continuity
 
 How a web session survives its socket. Part of the runtime contract in
-[`webclient-protocol-runtime.md`](webclient-protocol-runtime.md), split out
-because it is the part with the most ways to be wrong.
+[`webclient-protocol-runtime.md`](webclient-protocol-runtime.md). Hidden, slept
+and tokenless tabs are in [`webclient-waking-tabs.md`](webclient-waking-tabs.md).
 
 Code: `evennia/server/portal/webclient.py` (hold, takeover, keepalive),
 `evennia/server/portal/portalsessionhandler.py` (`rebind`),
@@ -115,6 +115,6 @@ WebSocket-level.
 
 Every socket loss logs one line: the cause, the peer's close code (or none, for a
 link that just died), whether the closing handshake completed, the connection's
-age, how long since the peer was last heard, and the outcome (held, ended,
-dropped before hello). Takeovers log the offline time and frames replayed;
-refused claims log a warning; expired holds log that they ended.
+age, how long since the peer was last heard, and the outcome (held, ended, or
+dropped before its session started). Takeovers log the offline time and frames
+replayed; refused claims log a warning; expired holds log that they ended.

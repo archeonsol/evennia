@@ -12,7 +12,9 @@ In addition to post-stall duration measurement via LoopingCall, a background
 daemon thread periodically monitors the reactor heartbeat. If the reactor is
 actively stalled beyond `REACTOR_STALL_SAMPLE_MS` (default: 1500ms), it captures
 and logs the live stack trace of the IO thread using `sys._current_frames()` to
-pinpoint the exact blocking code site.
+pinpoint the exact blocking code site. A place whose stack was dumped is not dumped
+again for ten minutes: the one-line stall warning names it every time, and the
+dump itself costs the loop time.
 
 A stall is not always the code that was running. When the collector accounts for
 most of it (see `evennia.utils.gc_policy`) the warning names the collection, with
@@ -74,6 +76,14 @@ _NOTE_SHARE = 0.5
 _MAX_NAMED_THREADS = 3
 #: Innermost frames of a busy thread's stack kept in the live sample.
 _BUSY_STACK_FRAMES = 12
+#: Innermost frames of the loop's own stack kept in the live sample.
+_LOOP_STACK_FRAMES = 40
+#: A place whose live stack was dumped is not dumped again for this long. Its stack
+#: says nothing new, the one-line stall warning still names it every time, and a
+#: dump is not free: formatting it holds the GIL the loop is waiting for.
+_PLACE_REPEAT_SECONDS = 600.0
+#: Places remembered for that, at most.
+_PLACES_KEPT = 256
 
 _ENGINE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 _LIBRARY_DIRS = tuple(
@@ -244,6 +254,7 @@ class ReactorStallWatchdog:
         self._heartbeat_episode = 0
         self._sample_episode = None
         self._last_sample_log_time = 0.0
+        self._dumped_places = {}
         self._stall_work = None
         self._stall_system = None
 
@@ -274,6 +285,7 @@ class ReactorStallWatchdog:
             self._heartbeat_episode += 1
             self._sample_episode = None
             self._last_sample_log_time = 0.0
+            self._dumped_places = {}
         self._running = True
         self._target_thread_id = clock.get_loop_thread_id() or (
             threading.main_thread().ident if threading.main_thread() else None
@@ -464,16 +476,38 @@ class ReactorStallWatchdog:
             return None
         return elapsed_s, episode
 
-    def _reserve_sample(self, episode, now):
-        """Atomically reserve a rate-limited sample for one current episode."""
+    def _reserve_sample(self, episode, now, place=None):
+        """Atomically reserve a rate-limited sample for one current episode.
+
+        Args:
+            episode (int): The stall episode the sample belongs to.
+            now (float): The sampler's clock reading.
+            place (str, optional): Where the loop is. A place dumped less than
+                `_PLACE_REPEAT_SECONDS` ago is not dumped again.
+
+        Returns:
+            bool: Whether the sample may be taken.
+        """
         with self._state_lock:
             if episode != self._heartbeat_episode:
                 return False
             if self._sample_episode == episode and now - self._last_sample_log_time < 5.0:
                 return False
+            if place is not None:
+                dumped = self._dumped_places.get(place)
+                if dumped is not None and now - dumped < _PLACE_REPEAT_SECONDS:
+                    return False
+                self._remember_place(place, now)
             self._sample_episode = episode
             self._last_sample_log_time = now
             return True
+
+    def _remember_place(self, place, now):
+        """Note that ``place`` was dumped at ``now``, forgetting the oldest past the cap."""
+        self._dumped_places.pop(place, None)
+        self._dumped_places[place] = now
+        while len(self._dumped_places) > _PLACES_KEPT:
+            del self._dumped_places[next(iter(self._dumped_places))]
 
     def _sample_stall(self, now):
         """Capture one live stack if a current episode is eligible."""
@@ -481,19 +515,20 @@ class ReactorStallWatchdog:
         if candidate is None:
             return False
         elapsed_s, episode = candidate
-        if not self._reserve_sample(episode, now):
-            return False
         frame = self._loop_frame()
-        if frame:
-            stack_str = "".join(traceback.format_stack(frame))
-            owner = _in_system(systems.running_body())
-            logger.log_warn(
-                f"Live reactor stall in progress (~{elapsed_s * 1000.0:.0f}ms blocked) "
-                f"at {_work_label(frame)}{owner}! Live IO thread execution stack:\n{stack_str}"
-                f"{self._busy_stacks(now)}"
-            )
-            return True
-        return False
+        if not frame:
+            return False
+        place = _work_label(frame)
+        if not self._reserve_sample(episode, now, place):
+            return False
+        stack_str = "".join(traceback.format_stack(frame, limit=_LOOP_STACK_FRAMES))
+        owner = _in_system(systems.running_body())
+        logger.log_warn(
+            f"Live reactor stall in progress (~{elapsed_s * 1000.0:.0f}ms blocked) "
+            f"at {place}{owner}! Live IO thread execution stack:\n{stack_str}"
+            f"{self._busy_stacks(now)}"
+        )
+        return True
 
     def _tick(self) -> None:
         """Measure the gap since the last tick; warn if it exceeds threshold."""
