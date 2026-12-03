@@ -9,6 +9,7 @@ import { compose } from "./compose.svelte";
 import { dock } from "./dock.svelte";
 import { connection } from "./evennia.svelte";
 import { help } from "./help.svelte";
+import { quitLog } from "./logsave.svelte";
 import { lore } from "./lore.svelte";
 import { notify } from "./notify.svelte";
 import { puppets } from "./puppets.svelte";
@@ -62,6 +63,8 @@ function forget(keepLog = false): void {
  */
 export function loggedIn(): void {
   if (signedIn) forget();
+  // The last account's copy for the quit screen goes before anyone else signs in.
+  quitLog.drop();
   // Whatever was printed before this belongs to the sign-in screen.
   savedLog.discardUnbound();
   chat.resetForLogin();
@@ -126,10 +129,12 @@ export function roleArrived(): void {
  *
  * A player who quit, or was removed, has ended the visit, so the log saved on
  * this device goes too. Any other reason (the session moved to another window)
- * leaves it: the account is still in use.
+ * leaves it: the account is still in use. The quit screen can still save the
+ * scrollback for a few minutes, from a copy taken here (`quitLog`).
  */
 export function loggedOut(reason: string): void {
   if (reason === "quit" || reason === "booted") void savedLog.erase();
+  quitLog.keep(session.archive);
   activity.logout();
   forget();
   connection.markLoggedOut(reason);

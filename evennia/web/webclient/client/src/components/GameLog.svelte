@@ -6,7 +6,8 @@
   import { typewriter, markBacklog } from "../lib/typewriter";
   import { awayFromNewest, pinAfterScroll, searchHolds } from "../lib/autoscroll";
   import { settings } from "../lib/settings.svelte";
-  import { buildTranscript, type TranscriptFormat } from "../lib/transcript";
+  import type { TranscriptFormat } from "../lib/transcript";
+  import { SAVE_FORMATS, saveTranscript } from "../lib/logsave.svelte";
   import { createLogVirtualizer, estimateLinePx, indexOfId, type LogVirtualizer } from "../lib/logvirtual";
   import { heldLines, selectRows, selectionSpan, spanToClipboard } from "../lib/logcopy";
   import { logReveal } from "../lib/logreveal";
@@ -14,15 +15,6 @@
   import { gridFor, screenSize } from "../lib/screensize";
   import { onMount, tick, untrack } from "svelte";
   import type { Virtualizer } from "@tanstack/virtual-core";
-
-  //: What each download format is for, in the order the menu offers them.
-  //: HTML leads because it is the only one that keeps the colours *and* opens
-  //: anywhere; .txt is last because it is the one that throws them away.
-  const SAVE_FORMATS: { id: TranscriptFormat; label: string; hint: string }[] = [
-    { id: "html", label: "HTML", hint: "colours, opens in a browser" },
-    { id: "ansi", label: "ANSI", hint: "colour codes, for a terminal or MUD client" },
-    { id: "txt", label: "Text", hint: "plain, no colour" },
-  ];
 
   let el = $state<HTMLDivElement | null>(null);
   let spacer = $state<HTMLDivElement | null>(null);
@@ -534,19 +526,9 @@
   }
   function downloadLog(format: TranscriptFormat) {
     saveOpen = false;
-    const stamp = new Date().toISOString().slice(0, 19).replace(/[:T]/g, "-");
     // Save the record, not just the terminal: a feed's "hide in terminal" is
     // for play, and a download is the file the player keeps.
-    const file = buildTranscript(session.archive, format, {
-      timestamps: logview.timestamps,
-      title: `Underspire log ${stamp}`,
-    });
-    const url = URL.createObjectURL(new Blob([file.body], { type: file.mime }));
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = `underspire-log-${stamp}.${file.ext}`;
-    a.click();
-    URL.revokeObjectURL(url);
+    saveTranscript(session.archive, format, logview.timestamps);
   }
 </script>
 

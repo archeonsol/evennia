@@ -17,6 +17,7 @@
 // own side is in evennia/server/portal/test_webclient_resume.py.
 
 import { randomBytes } from "node:crypto";
+import { readFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { createServer } from "vite";
 import { chromium } from "playwright-core";
@@ -368,10 +369,18 @@ async function main() {
   disk = await until(() => kept(page, 7), (l) => has(l, "After the restart."), "the new line to be kept");
   check("the lines after it are kept in order", disk.indexOf(NOTE_AWAY) > disk.indexOf("A bell rings.") && disk.indexOf("After the restart.") > disk.indexOf(NOTE_AWAY), JSON.stringify(disk));
 
-  // 8. Quitting deletes the saved copy.
+  // 8. Quitting deletes the saved copy. The quit screen can still save the log
+  // from its own copy in the page's memory.
   portal.quit(7);
   await until(() => kept(page, 7), (l) => l.length === 0, "the saved log to go");
   check("quitting deletes the saved log", (await kept(page, 7)).length === 0);
+  const save = page.getByRole("button", { name: "save the log as Text" });
+  await until(() => save.count(), (n) => n === 1, "the quit screen's Save");
+  check("the quit screen still offers to save the log", (await save.count()) === 1);
+  await shot(page, "4-quit-save");
+  const [download] = await Promise.all([page.waitForEvent("download"), save.click()]);
+  const file = await readFile(await download.path(), "utf8");
+  check("and the file holds the log as it stood", file.includes("A bell rings.") && file.includes("After the restart."), file.slice(-300));
   await page.goto("about:blank");
   await open(page);
   log = await until(() => shown(page), (l) => has(l, "Welcome to the game."), "a fresh start");
