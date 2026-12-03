@@ -9,6 +9,7 @@ import { commands } from "./commands.svelte";
 import { compose } from "./compose.svelte";
 import { connection } from "./evennia.svelte";
 import { help } from "./help.svelte";
+import { quitLog } from "./logsave.svelte";
 import { lore } from "./lore.svelte";
 import { puppets } from "./puppets.svelte";
 import { routing } from "./routing.svelte";
@@ -92,6 +93,7 @@ describe("the end of a signed-in session", () => {
   });
 
   afterEach(() => {
+    quitLog.drop();
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
   });
@@ -101,6 +103,20 @@ describe("the end of a signed-in session", () => {
     loggedOut("quit");
     expect(residue()).toEqual(EMPTY);
     expect(sent).toEqual(["resume_reset", "close"]);
+  });
+
+  it("keeps a copy of the log for the quit screen to save, apart from the emptied stores", () => {
+    signInAndFill();
+    loggedOut("quit");
+    expect(residue()).toEqual(EMPTY);
+    expect(quitLog.lines.map((l) => l.text)).toContain("Mira tells you: the code is 4471");
+  });
+
+  it("lets the quit screen's copy go when an account signs in", () => {
+    signInAndFill();
+    loggedOut("quit");
+    loggedIn();
+    expect(quitLog.lines).toEqual([]);
   });
 
   it("forgets the account when a reconnect cannot resume it", () => {
