@@ -376,10 +376,36 @@ class TestBatchAttributeSnapshots(BaseEvenniaTest):
             acquired.append(key)
             return real_lock(key)
 
-        with patch.object(jsonb_handler, "_spool_row_lock", side_effect=record_lock):
-            read_attribute_snapshots(ObjectDB, [row.id for row in reversed(rows)], ["flag"])
+        # Rows are locked only while the spool holds an intent, for any row.
+        first = jsonb_handler._row_key(rows[0])
+        other = first[:2] + (max(row.id for row in rows) + 1000,)
+        with tempfile.TemporaryDirectory() as spool:
+            with override_settings(JSONB_WRITE_SPOOL_DIR=spool):
+                with jsonb_handler._spool_row_lock(other):
+                    jsonb_handler._write_spool_payload(other, "DELTA", {}, {"queued": True})
+                with patch.object(jsonb_handler, "_spool_row_lock", side_effect=record_lock):
+                    read_attribute_snapshots(ObjectDB, [row.id for row in reversed(rows)], ["flag"])
 
+        self.assertEqual(len(acquired), 3)
         self.assertEqual(acquired, sorted(acquired))
+
+    def test_an_empty_spool_locks_no_row(self):
+        from evennia.objects.models import ObjectDB
+
+        rows = [self._row(f"snapshot-unlocked-{index}", index) for index in range(3)]
+        for row in rows:
+            key = jsonb_handler._row_key(row)
+            jsonb_handler._ROW_STATES.pop(key, None)
+            jsonb_handler._STRONG_ROW_STATES.pop(key, None)
+
+        with tempfile.TemporaryDirectory() as spool:
+            with override_settings(JSONB_WRITE_SPOOL_DIR=spool):
+                with patch.object(
+                    jsonb_handler, "_spool_row_lock", side_effect=AssertionError("locked a row")
+                ):
+                    result = read_attribute_snapshots(ObjectDB, [row.id for row in rows], ["flag"])
+
+        self.assertEqual([result[row.id]["flag"] for row in rows], [0, 1, 2])
 
     def test_handler_normalization_parity(self):
         from evennia.objects.models import ObjectDB
@@ -465,6 +491,71 @@ class TestBatchAttributeSnapshots(BaseEvenniaTest):
         for value in unsupported:
             with self.assertRaises(AttributeUpdateUnavailable):
                 jsonb_handler._plain_attribute_snapshot(value, {"nodes": 0, "bytes": 0})
+
+
+class TestNewRowStateSpoolCheck(BaseEvenniaTest):
+    """A new row state lists the spool once and locks its row only while the spool holds an intent."""
+
+    evennia_fixtures = {"obj1"}
+
+    def _forget(self):
+        """Drop the process-local row state of obj1, as a restart does."""
+        self.obj1.__dict__.pop("attributes", None)
+        key = jsonb_handler._row_key(self.obj1)
+        jsonb_handler._ROW_STATES.pop(key, None)
+        jsonb_handler._STRONG_ROW_STATES.pop(key, None)
+        return key
+
+    def _queue(self, key):
+        with jsonb_handler._spool_row_lock(key):
+            jsonb_handler._write_spool_payload(key, "DELTA", {}, {"queued": True})
+
+    def test_an_empty_spool_builds_the_state_without_the_row_lock(self):
+        key = self._forget()
+        self.addCleanup(self._forget)
+
+        with tempfile.TemporaryDirectory() as spool:
+            with override_settings(JSONB_WRITE_SPOOL_DIR=spool):
+                with patch.object(
+                    jsonb_handler, "_spool_row_lock", side_effect=AssertionError("locked the row")
+                ):
+                    state = jsonb_handler._get_row_state(self.obj1)
+
+        self.assertTrue(state.pending_checked)
+        self.assertFalse(state.pending_blocked)
+        self.assertIs(jsonb_handler._existing_row_state(key), state)
+
+    def test_an_intent_for_another_row_locks_this_one_and_leaves_it_open(self):
+        key = self._forget()
+        self.addCleanup(self._forget)
+        acquired = []
+        real_lock = jsonb_handler._spool_row_lock
+
+        def record_lock(row_key):
+            acquired.append(row_key)
+            return real_lock(row_key)
+
+        with tempfile.TemporaryDirectory() as spool:
+            with override_settings(JSONB_WRITE_SPOOL_DIR=spool):
+                self._queue(key[:2] + (key[2] + 1000,))
+                with patch.object(jsonb_handler, "_spool_row_lock", side_effect=record_lock):
+                    state = jsonb_handler._get_row_state(self.obj1)
+
+        self.assertEqual(acquired, [key])
+        self.assertTrue(state.pending_checked)
+        self.assertFalse(state.pending_blocked)
+
+    def test_an_intent_for_this_row_blocks_it(self):
+        key = self._forget()
+        self.addCleanup(self._forget)
+
+        with tempfile.TemporaryDirectory() as spool:
+            with override_settings(JSONB_WRITE_SPOOL_DIR=spool):
+                self._queue(key)
+                state = jsonb_handler._get_row_state(self.obj1)
+
+        self.assertTrue(state.pending_blocked)
+        self.assertIs(jsonb_handler._STRONG_ROW_STATES[key], state)
 
 
 class TestJsonbWriteBack(BaseEvenniaTest):
