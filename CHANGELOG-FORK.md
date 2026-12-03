@@ -25,6 +25,27 @@ matching release procedure.
 
 ---
 
+## 6.0.0+underspire.358: Save the log from the quit screen
+
+A quit empties the scrollback before the quit screen shows, so a player who thought of the log only after quitting could not keep it. Asked for on the game's forum (Vox Populi T326).
+
+### Webclient
+
+- **Save on the quit screen** ([`QuitOverlay.svelte`](evennia/web/webclient/client/src/components/QuitOverlay.svelte)). The quit screen has Save buttons for the same three formats as the log's Save menu: HTML, ANSI and Text.
+- `loggedOut()` copies the scrollback into `quitLog` ([`logsave.svelte.ts`](evennia/web/webclient/client/src/lib/logsave.svelte.ts)) before `forget()` empties the stores. The copy is kept only in the page's memory, for ten minutes (`QUIT_LOG_KEEP_MS`). Reconnect reloads the page and Leave goes to another page, so either one clears it, and so does a sign-in. On a quit screen left open on a shared machine, the copy is cleared when the ten minutes are up, and the buttons go with it.
+- The save code moved out of `GameLog.svelte` into `lib/logsave.svelte.ts`, so the log's menu and the quit screen share it.
+- The shell bundle is rebuilt.
+
+### Migration
+
+No code change is required.
+
+### Tests
+
+- [`logsave.test.ts`](evennia/web/webclient/client/src/lib/logsave.test.ts), two cases in [`accountSession.test.ts`](evennia/web/webclient/client/src/lib/accountSession.test.ts), and the e2e quit step, which checks that the quit screen offers Save and that the file holds the log up to the quit.
+
+---
+
 ## 6.0.0+underspire.357: A read finds an empty spool without locking each row
 
 A stall audit of production on Dec 3 found `cell_box` (combat's first round reads the rooms around it) holding the loop for up to 1.97 seconds, while its query averages 0.74 ms in PostgreSQL. The time was in the Attribute layer. Every object the database hands back builds its JSONB row state (the capture probe in `at_post_load` reads its Attributes), and building one took the row's filesystem lock to check the durable write spool, which is empty unless the database has been failing. A batch snapshot did the same for every row it read that had no row state. The lock directory keeps a file for every row ever locked: 176,967 on production.
