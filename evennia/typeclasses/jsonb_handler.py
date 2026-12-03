@@ -436,14 +436,17 @@ def _get_row_state(obj):
         _ROW_STATES[key] = state
         return state
     state = JsonbRowState(obj)
-    with _spool_row_lock(key):
-        if _list_row_entries(key):
-            # A newly constructed state has no trustworthy in-memory
-            # durable head. Startup reclaim must resolve or remove the
-            # queue before this row can be exposed again.
-            state.pending_blocked = True
-            _STRONG_ROW_STATES[key] = state
-        state.pending_checked = True
+    # An empty spool has nothing queued for this row either, and needs no row lock
+    # to say so (see _spool_is_empty).
+    if not _spool_is_empty():
+        with _spool_row_lock(key):
+            if _list_row_entries(key):
+                # A newly constructed state has no trustworthy in-memory
+                # durable head. Startup reclaim must resolve or remove the
+                # queue before this row can be exposed again.
+                state.pending_blocked = True
+                _STRONG_ROW_STATES[key] = state
+    state.pending_checked = True
     _ROW_STATES[key] = state
     return state
 
@@ -637,10 +640,11 @@ def _ensure_pending_checked(state):
 
 
 def _reconcile_pending_remote(state, remote):
-    """Apply one locked remote document using normal deferred-read semantics.
+    """Apply one remote document using normal deferred-read semantics.
 
-    Called with the row's lock held and its queue found empty, so a row made clean
-    here has nothing queued.
+    Called once the row's queue is found empty, under the row's lock or from one
+    listing of an empty spool (see ``_spool_is_empty``), so a row made clean here
+    has nothing queued.
     """
     if remote is _MISSING_REMOTE_ROW:
         state.pending_checked = True
@@ -827,9 +831,12 @@ def read_attribute_snapshots(model, object_ids, attribute_keys, *, category=None
             lock_keys.append(key)
 
     with ExitStack() as stack:
-        for key in sorted(lock_keys):
+        # One listing for the batch: rows are locked and their queues read only
+        # when the spool holds any intent at all (see _spool_is_empty).
+        queued_keys = lock_keys if lock_keys and not _spool_is_empty() else []
+        for key in sorted(queued_keys):
             stack.enter_context(_spool_row_lock(key))
-        for key in lock_keys:
+        for key in queued_keys:
             entries = _list_row_entries(key)
             if not entries:
                 continue
@@ -1229,6 +1236,25 @@ def _spool_json_names(spool):
             return []
         raise
     return [name for name in names if name.endswith(".json")]
+
+
+def _spool_is_empty():
+    """Whether the active spool queues no intent, from one listing taken without a row lock.
+
+    The spool is empty unless the database has been failing. A read may act on an
+    empty listing without locking its row: an intent is written whole under a
+    temporary name and renamed into place, a replayed intent is in the database
+    before its file is removed, and an intent another process or a flush thread
+    queues after the listing is no different from one it queues just after a
+    locked check lets go. Writes and deletes still check their row's queue under
+    the row's lock.
+
+    Locking each row only to find the spool empty opened a lock file for every
+    object loaded (``at_post_load`` probes each one's Attributes for a capture
+    marker) and for every row a batch snapshot read without a row state, in a
+    lock directory that keeps a file for every row ever locked.
+    """
+    return not _spool_json_names(_spool_dir())
 
 
 def _list_row_entries(key, *, strict=True):
