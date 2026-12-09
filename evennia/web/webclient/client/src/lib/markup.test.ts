@@ -39,6 +39,53 @@ describe("pipeToHtml escaping", () => {
     expect(pipeToHtml(src)).toBe(html);
   });
 
+  // Tickets 1949 and 1965: a truecolor colour stayed in force after a later
+  // palette code, so the palette colour never showed until a reset. A lifted
+  // skin tone (`|#rrggbb`) painted over a garment's colour in a short description.
+  it.each([
+    [
+      "|#f00red|500xterm|n",
+      '<span class="" style="color: #ff0000;">red</span><span class="color-196">xterm</span>',
+    ],
+    [
+      "|#f00red|ggreen|n",
+      '<span class="" style="color: #ff0000;">red</span><span class="color-010">green</span>',
+    ],
+    [
+      "|500xterm|#00ff00green|n",
+      '<span class="color-196">xterm</span><span class="color-196" style="color: #00ff00;">green</span>',
+    ],
+    [
+      "|[#0000ffblue|[500xterm|n",
+      '<span class="" style="background-color: #0000ff;">blue</span><span class="bgcolor-196">xterm</span>',
+    ],
+    [
+      "|[500xterm|[#00ff00green|n",
+      '<span class="bgcolor-196">xterm</span><span class="bgcolor-196" style="background-color: #00ff00;">green</span>',
+    ],
+  ])("a later colour code wins over an earlier one: %s", (src, html) => {
+    expect(pipeToHtml(src)).toBe(html);
+  });
+
+  it("a palette colour clears only the truecolor of its own channel", () => {
+    expect(pipeToHtml("|#f00|[#0000ffboth|gfg|n")).toBe(
+      '<span class="" style="color: #ff0000;background-color: #0000ff;">both</span>' +
+        '<span class="color-010" style="background-color: #0000ff;">fg</span>',
+    );
+    expect(pipeToHtml("|#f00|[#0000ffboth|[500bg|n")).toBe(
+      '<span class="" style="color: #ff0000;background-color: #0000ff;">both</span>' +
+        '<span class="bgcolor-196" style="color: #ff0000;">bg</span>',
+    );
+  });
+
+  it("keeps a garment's colour inside a truecolor skin tone", () => {
+    expect(pipeToHtml("|#7f7f7fa woman in a |Rred|#7f7f7f coat|n")).toBe(
+      '<span class="" style="color: #7f7f7f;">a woman in a </span>' +
+        '<span class="color-001">red</span>' +
+        '<span class="color-001" style="color: #7f7f7f;"> coat</span>',
+    );
+  });
+
   it("escapes html-significant characters in text", () => {
     expect(pipeToHtml("<script>")).toBe("&lt;script&gt;");
   });

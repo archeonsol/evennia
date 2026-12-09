@@ -59,6 +59,25 @@ def cases() -> list[str]:
             for digits in ("f00", "Ff0000", "0f0", "0000FF", "1234", "1234567", "12", "xyz")
         ]
     out += ["||#f00 literal", "|#f00red|nplain"]
+    # A palette colour after a truecolor one replaces it, and the other way
+    # round, each channel on its own. The shell once kept a truecolor colour in
+    # force after a later palette code, so the later colour never showed until a
+    # reset (tickets 1949 and 1965: a lifted skin tone painted over a garment's
+    # colour in a short description).
+    out += [
+        "|#f00red|ggreen|n",
+        "|#f00red|500xterm red|n",
+        "|#f00red|=mgrey|n",
+        "|500xterm red|#00ff00truecolor green|n",
+        "|ggreen|#f00truecolor red|n",
+        "|[#0000ffblue bg|[rred bg|n",
+        "|[#0000ffblue bg|[500xterm bg|n",
+        "|[500xterm bg|[#00ff00truecolor bg|n",
+        "|#f00|[#0000ffboth|gpalette fg|n",
+        "|#f00|[#0000ffboth|[rpalette bg|n",
+        "|#f00red|hhilite keeps it|n",
+        "|#7f7f7fa woman in a |Rsiren red|#7f7f7f coat|n",
+    ]
     # Greyscale ramp, foreground and background.
     out += [f"|={ch}grey|n" for ch in string.ascii_lowercase]
     out += [f"|[={ch}grey|n" for ch in string.ascii_lowercase]
@@ -198,6 +217,9 @@ def cases() -> list[str]:
         f"{esc}[38;2;255;0;0mred{esc}[0m",
         f"{esc}[48;2;0;0;255mblue bg{esc}[0m",
         f"{esc}[38;2;255;0;0m{esc}[48;2;0;255;0mboth{esc}[0m",
+        f"{esc}[38;2;255;0;0mred{esc}[32mgreen{esc}[0m",
+        f"{esc}[38;2;255;0;0mred{esc}[38;5;100mxterm{esc}[0m",
+        f"{esc}[48;2;0;0;255mblue bg{esc}[41mred bg{esc}[0m",
         f"{esc}[38;2;1;2;3mlow{esc}[0m",
         f"{esc}[38;2;300;0;0mout of range",
     ]

@@ -316,6 +316,54 @@
     "html": "<span class=\"\" style=\"color: #ff0000;\">red</span>plain"
   },
   {
+    "src": "|#f00red|ggreen|n",
+    "html": "<span class=\"\" style=\"color: #ff0000;\">red</span><span class=\"color-010\">green</span>"
+  },
+  {
+    "src": "|#f00red|500xterm red|n",
+    "html": "<span class=\"\" style=\"color: #ff0000;\">red</span><span class=\"color-196\">xterm red</span>"
+  },
+  {
+    "src": "|#f00red|=mgrey|n",
+    "html": "<span class=\"\" style=\"color: #ff0000;\">red</span><span class=\"color-243\">grey</span>"
+  },
+  {
+    "src": "|500xterm red|#00ff00truecolor green|n",
+    "html": "<span class=\"color-196\">xterm red</span><span class=\"color-196\" style=\"color: #00ff00;\">truecolor green</span>"
+  },
+  {
+    "src": "|ggreen|#f00truecolor red|n",
+    "html": "<span class=\"color-010\">green</span><span class=\"color-010\" style=\"color: #ff0000;\">truecolor red</span>"
+  },
+  {
+    "src": "|[#0000ffblue bg|[rred bg|n",
+    "html": "<span class=\"\" style=\"background-color: #0000ff;\">blue bg</span><span class=\"bgcolor-196\">red bg</span>"
+  },
+  {
+    "src": "|[#0000ffblue bg|[500xterm bg|n",
+    "html": "<span class=\"\" style=\"background-color: #0000ff;\">blue bg</span><span class=\"bgcolor-196\">xterm bg</span>"
+  },
+  {
+    "src": "|[500xterm bg|[#00ff00truecolor bg|n",
+    "html": "<span class=\"bgcolor-196\">xterm bg</span><span class=\"bgcolor-196\" style=\"background-color: #00ff00;\">truecolor bg</span>"
+  },
+  {
+    "src": "|#f00|[#0000ffboth|gpalette fg|n",
+    "html": "<span class=\"\" style=\"color: #ff0000;background-color: #0000ff;\">both</span><span class=\"color-010\" style=\"background-color: #0000ff;\">palette fg</span>"
+  },
+  {
+    "src": "|#f00|[#0000ffboth|[rpalette bg|n",
+    "html": "<span class=\"\" style=\"color: #ff0000;background-color: #0000ff;\">both</span><span class=\"bgcolor-196\" style=\"color: #ff0000;\">palette bg</span>"
+  },
+  {
+    "src": "|#f00red|hhilite keeps it|n",
+    "html": "<span class=\"\" style=\"color: #ff0000;\">red</span><span class=\"color-015\" style=\"color: #ff0000;\">hilite keeps it</span>"
+  },
+  {
+    "src": "|#7f7f7fa woman in a |Rsiren red|#7f7f7f coat|n",
+    "html": "<span class=\"\" style=\"color: #7f7f7f;\">a woman in a </span><span class=\"color-001\">siren red</span><span class=\"color-001\" style=\"color: #7f7f7f;\"> coat</span>"
+  },
+  {
     "src": "|=agrey|n",
     "html": "<span class=\"color-016\">grey</span>"
   },
@@ -978,6 +1026,18 @@
   {
     "src": "\u001b[38;2;255;0;0m\u001b[48;2;0;255;0mboth\u001b[0m",
     "html": "<span class=\"\" style=\"color: #ff0000;background-color: #00ff00;\">both</span>"
+  },
+  {
+    "src": "\u001b[38;2;255;0;0mred\u001b[32mgreen\u001b[0m",
+    "html": "<span class=\"\" style=\"color: #ff0000;\">red</span><span class=\"color-002\">green</span>"
+  },
+  {
+    "src": "\u001b[38;2;255;0;0mred\u001b[38;5;100mxterm\u001b[0m",
+    "html": "<span class=\"\" style=\"color: #ff0000;\">red</span><span class=\"color-100\">xterm</span>"
+  },
+  {
+    "src": "\u001b[48;2;0;0;255mblue bg\u001b[41mred bg\u001b[0m",
+    "html": "<span class=\"\" style=\"background-color: #0000ff;\">blue bg</span><span class=\"bgcolor-001\">red bg</span>"
   },
   {
     "src": "\u001b[38;2;1;2;3mlow\u001b[0m",
