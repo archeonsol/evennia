@@ -25,6 +25,26 @@ matching release procedure.
 
 ---
 
+## 6.0.0+underspire.359: A palette colour replaces a truecolor one in the shell
+
+The shell's markup parser kept a truecolor colour (`|#rrggbb`, `|[#rrggbb`) in force after a later palette code (`|500`, `|r`, `|[500`, `|=m`, or a raw ANSI SGR), so the later colour never showed until a `|n`. The server's `parse_html` has cleared it since `underspire.340` (`be6c60b2e`), so telnet and the shell disagreed. Players met it as a lifted skin tone (the game's `@reading tone readable` turns a dark tone into `|#rrggbb`) painting over a garment's colour in a short description. Game tickets 1949 and 1965.
+
+### Webclient
+
+- **Palette clears truecolor** ([`markup.ts`](evennia/web/webclient/client/src/lib/markup.ts)). The `fg` token clears the truecolor foreground and the `bg` token clears the truecolor background, each channel on its own, as [`text2html.py`](evennia/utils/text2html.py) does. A truecolor code after a palette one still wins, as before.
+- The shell bundle is rebuilt.
+
+### Migration
+
+No code change is required.
+
+### Tests
+
+- Fifteen new cases in the parity corpus ([`gen-markup-parity.py`](evennia/web/webclient/client/scripts/gen-markup-parity.py)): both orders, both channels, a mixed pair, `|h`, the short-description shape and raw escapes. The fixture is regenerated from the server: only the new cases are added.
+- Named cases for the same orders in [`markup.test.ts`](evennia/web/webclient/client/src/lib/markup.test.ts). Without the fix, 16 cases fail.
+
+---
+
 ## 6.0.0+underspire.358: Save the log from the quit screen
 
 A quit empties the scrollback before the quit screen shows, so a player who thought of the log only after quitting could not keep it. Asked for on the game's forum (Vox Populi T326).

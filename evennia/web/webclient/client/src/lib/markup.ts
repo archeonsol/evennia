@@ -617,11 +617,16 @@ export function pipeToHtml(text: string): string {
         pending = true;
         break;
       case "fg":
+        // A palette colour replaces a truecolor one of its kind, as it does on
+        // a terminal and in the server's parse_html. Left set, the inline style
+        // would outrank the class and hide the later colour until a reset.
         fgBase = token.base;
+        tcFg = null;
         pending = true;
         break;
       case "bg":
         bg = token.index;
+        tcBg = null;
         pending = true;
         break;
       case "tcfg":
