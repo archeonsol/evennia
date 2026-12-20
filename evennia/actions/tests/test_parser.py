@@ -193,6 +193,16 @@ class TestSwitches(unittest.TestCase):
         self.assertEqual(res.action.strength, "hard")
         self.assertEqual(res.raw_verb, "kick")
 
+    def test_typed_switches_recorded_as_typed(self):
+        ball = _Obj("ball")
+        actor = FakeActor(objects={"ball": ball})
+        res = _parser().parse("kick/Hard/twice ball", actor)
+        self.assertEqual(res.action._typed_switches, ("Hard", "twice"))
+
+    def test_no_switches_records_none(self):
+        res = _parser().parse("kick ball", _actor())
+        self.assertEqual(res.action._typed_switches, ())
+
 
 # --- parser error handling --------------------------------------------------
 class TestParserErrorHandling(unittest.TestCase):
@@ -257,6 +267,7 @@ class TestSymbolPrefix(unittest.TestCase):
         res = ActionParser(registry=_symbol_registry()).parse("say/loud hello", _actor())
         self.assertIsInstance(res.action, Speak)
         self.assertEqual(res.action.message, "hello")
+        self.assertEqual(res.action._typed_switches, ("loud",))
 
     def test_matched_verb_threaded_into_parse(self):
         res = self._p().parse('"hi', _actor())
@@ -475,6 +486,7 @@ class TestPhraseVerbs(unittest.TestCase):
         self.assertEqual(res.raw_verb, "go shard")
         self.assertEqual(res.raw_args, "north/east")
         self.assertEqual(res.action.switches, ("all",))
+        self.assertEqual(res.action._typed_switches, ("all",))
 
     def test_shorter_verb_when_longer_phrase_missing(self):
         res = _phrase_parser().parse("go north", _actor())
