@@ -27,7 +27,7 @@ from evennia.actions.exceptions import AmbiguousTarget
 from evennia.actions.menus import DisambiguationState
 from evennia.actions.parser import ActionParser, NoMatchAction
 from evennia.actions.registry import ActionRegistry
-from evennia.actions.result import CLAIM
+from evennia.actions.result import CLAIM, REDIRECT
 from evennia.actions.rule import rule
 from evennia.commands.signals import on_command_error, on_command_post, on_command_pre
 
@@ -83,6 +83,11 @@ class Boom(Action):
     """A verb whose carry_out body raises."""
 
 
+@dataclass
+class Hush(Action):
+    """A verb a before rule sends to no-match, as a gate does for a verb the actor may not use."""
+
+
 class RuleTarget:
     """A world object whose class carries a carry_out rule for ``Kick``."""
 
@@ -134,6 +139,7 @@ def _make_full_registry():
     reg.register(Void, ("void",))
     reg.register(Poke, ("poke",))
     reg.register(Boom, ("boom",))
+    reg.register(Hush, ("hush",))
     return reg
 
 
@@ -231,6 +237,14 @@ class FailClosedChar(FakeChar):
     def do_boom(self, action, actor):
         raise RuntimeError("kapow")
 
+    @rule(Hush, phase="before")
+    def hide_hush(self, action, actor):
+        return REDIRECT(NoMatchAction(raw_string=action._raw_string))
+
+    @rule(Hush, phase="carry_out")
+    def do_hush(self, action, actor):
+        return CLAIM
+
 
 class TestFailClosedFeedback(unittest.TestCase):
     """A parsed verb dispatch must never end in silence: a fully gated verb is
@@ -264,6 +278,18 @@ class TestFailClosedFeedback(unittest.TestCase):
         # The returned trace describes the typed verb, not the feedback.
         self.assertEqual(trace.carry_out_gated, 1)
         self.assertEqual(trace.carry_out_fired, 0)
+
+    def test_a_verb_redirected_to_no_match_is_answered_as_unknown(self):
+        from unittest import mock
+
+        from evennia.utils import logger as ev_logger
+
+        with mock.patch.object(ev_logger, "log_sec") as log_sec:
+            _dispatch(self.actor, "hush/x now", self.parser)
+        self.assertIn("Huh?", self.char.messages[-1])
+        self.assertNotIn("hush", "\n".join(str(m) for m in self.char.messages).lower())
+        log_sec.assert_called_once()
+        self.assertIn("Hush", log_sec.call_args.args[0])
 
     def test_gated_verb_masks_sensitive_input_in_seclog(self):
         # A password typed at the wrong prompt into a gated verb must not land

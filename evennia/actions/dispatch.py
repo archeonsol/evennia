@@ -368,6 +368,24 @@ def _fail_closed_fallback(action, actor, trace, raw_string):
         return None
     # REDIRECTs swap the action mid-dispatch; judge what actually ran.
     final_action = trace.action if trace.action is not None else action
+    redirected_to_nomatch = isinstance(final_action, NoMatchAction) and not isinstance(
+        action, NoMatchAction
+    )
+    if redirected_to_nomatch:
+        # A rule sent a parsed verb to no-match, as a gate does for a verb the actor may not
+        # use. The context was built for the verb and holds no default no-match provider, so
+        # answer it the way an unknown verb is answered, unless a rule already did.
+        if trace.carry_out_fired or trace.report_fired:
+            return None
+        from evennia.utils import logger
+
+        logger.log_sec(
+            f"Denied (fail-closed): {type(action).__name__} "
+            f"by {trace.actor_key}: input "
+            f"{logger.mask_sensitive_input(raw_string, logged_in=not _is_unloggedin(actor))!r}, "
+            "redirected to no-match."
+        )
+        return NoMatchAction(raw_string=raw_string)
     if isinstance(final_action, (NoMatchAction, NoInputAction, LoginStartAction)):
         return None
     if final_action._unresolved:

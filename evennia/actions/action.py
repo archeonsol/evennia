@@ -14,8 +14,8 @@ Subclasses are plain dataclasses::
         target: object
         strength: str = "soft"
 
-The base carries four private, ``init=False`` fields: three the engine fills in
-(`_actor`, `_raw_string`, `_trace`) plus `_unresolved`, which a ``parse`` sets
+The base carries five private, ``init=False`` fields: four the engine fills in
+(`_actor`, `_raw_string`, `_typed_switches`, `_trace`) plus `_unresolved`, which a ``parse`` sets
 when a required target resolved to nothing. They are ``init=False`` so a subclass
 may declare required fields (no default) without tripping the dataclass
 "non-default-after-default" ordering rule.
@@ -138,6 +138,9 @@ class Action:
 
     _actor: object = field(default=None, init=False, repr=False, compare=False)
     _raw_string: str = field(default="", init=False, repr=False, compare=False)
+    #: The switches typed on the verb, as typed, whatever ``parse`` kept of them. A
+    #: game can refuse a switch its verb does not take even when ``parse`` drops it.
+    _typed_switches: tuple = field(default=(), init=False, repr=False, compare=False)
     _trace: object = field(default=None, init=False, repr=False, compare=False)
     #: Set True by a ``parse`` that resolved a *required* target to nothing — the
     #: miss is already reported to the actor by ``search`` at parse time. The

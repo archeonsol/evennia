@@ -318,6 +318,7 @@ class ActionParser:
         # AmbiguousTarget intentionally NOT caught here.
 
         built._raw_string = raw_string
+        built._typed_switches = tuple(switches)
         return ParseResult(
             action=built,
             raw_verb=raw_verb,
