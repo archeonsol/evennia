@@ -25,6 +25,27 @@ matching release procedure.
 
 ---
 
+## 6.0.0+underspire.360: Parsed actions record the switches typed on the verb, and a redirect to no-match is answered
+
+An action's ``parse`` receives the switches typed on its verb and may keep some, all or none of them. A game could not tell which switches were typed once ``parse`` had dropped them, so it could not refuse a switch a verb does not take: the line ran as the bare verb. The game's switch gate needs the typed list to refuse `emote/private` and the like before the public verb runs.
+
+### Engine
+
+- **`Action._typed_switches`** ([`action.py`](evennia/actions/action.py)). A new private ``init=False`` field, default ``()``.
+- **The parser fills it** ([`parser.py`](evennia/actions/parser.py)). After ``parse`` returns, the switches typed on the matched verb span are stored as typed, beside ``_raw_string``. A symbol prefix (`"`, `.`) takes no switches, as before, and a dynamic resolver (exit names) records none.
+- **A redirect to no-match is answered** ([`dispatch.py`](evennia/actions/dispatch.py)). A ``before`` rule may send a parsed verb to a ``NoMatchAction``, as the game's switch gate does for a verb the actor may not use. The verb's context holds no default no-match provider, so the line went unanswered, which told the actor the verb exists. ``_fail_closed_fallback`` now writes it to the security log and dispatches a fresh ``NoMatchAction``, as it does for a gated verb, unless a rule already answered.
+
+### Migration
+
+No code change is required. An action built in code, not parsed, has ``_typed_switches == ()``.
+
+### Tests
+
+- Four cases in [`test_parser.py`](evennia/actions/tests/test_parser.py): switches kept as typed, no switches, a parse that drops them (`say/loud`), and a switch on the second word of a phrase verb.
+- One case in [`test_dispatch.py`](evennia/actions/tests/test_dispatch.py): a verb a ``before`` rule sends to no-match gets "Huh?" and a security-log line.
+
+---
+
 ## 6.0.0+underspire.359: A palette colour replaces a truecolor one in the shell
 
 The shell's markup parser kept a truecolor colour (`|#rrggbb`, `|[#rrggbb`) in force after a later palette code (`|500`, `|r`, `|[500`, `|=m`, or a raw ANSI SGR), so the later colour never showed until a `|n`. The server's `parse_html` has cleared it since `underspire.340` (`be6c60b2e`), so telnet and the shell disagreed. Players met it as a lifted skin tone (the game's `@reading tone readable` turns a dark tone into `|#rrggbb`) painting over a garment's colour in a short description. Game tickets 1949 and 1965.
