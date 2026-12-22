@@ -1,0 +1,13 @@
+<!doctype html>
+<meta charset="utf-8">
+<link rel="icon" href="data:,">
+<title>Combat prompt</title>
+<style>
+  html, body { margin: 0; background: var(--bg, #111); color: var(--fg, #ddd); }
+  #frame { width: 1200px; font: var(--shell-font-size, 15px)/1.5 var(--font-mono, monospace); }
+  #line { width: 100%; box-sizing: border-box; }
+  #results { margin: 12px; font: 12px/1.4 monospace; }
+</style>
+<div id="frame"><div id="prompt"></div><input id="line" data-focus-region="input" aria-label="Command"></div>
+<pre id="results">Running...</pre>
+<script type="module" src="./fight.ts"></script>

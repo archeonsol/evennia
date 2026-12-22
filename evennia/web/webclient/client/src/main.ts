@@ -38,6 +38,7 @@ import { activity } from "./lib/activity.svelte";
 import { handshake, loggedIn, loggedOut, roleArrived } from "./lib/accountSession";
 import { savedLog } from "./lib/savedlog.svelte";
 import { screens } from "./lib/screens.svelte";
+import { fight } from "./lib/fight.svelte";
 
 const OOB_TRACE_KEY = "underspire.trace.oob";
 
@@ -222,6 +223,8 @@ connection.on("connection_open", () => {
   }
   // Where help goes is a session flag too: the panel, or the log.
   help.sendPreference(settings.helpInPanel);
+  // So is the combat prompt. The game answers with the fight as it stands.
+  fight.sendPreference(settings.combatPrompt);
   // The game's lore words, which light up in the log as lines land. Asked on every
   // connect: the game may have changed them while this tab was away.
   void lore.load();
@@ -245,6 +248,10 @@ connection.on("oob", (env) => {
   }
   if (is(event, "screen_end")) {
     screens.end(env.kwargs);
+    return;
+  }
+  if (is(event, "fight_prompt")) {
+    fight.show(env.kwargs);
     return;
   }
   if (is(event, "activity_role")) {

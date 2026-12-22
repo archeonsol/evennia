@@ -28,6 +28,7 @@ const DEFAULTS: Binding[] = [
   { id: "reviewNewer", label: "Read the line after", combo: "Alt+ArrowDown" },
   { id: "reviewOldest", label: "Read the oldest line", combo: "Alt+Shift+ArrowUp" },
   { id: "reviewNewest", label: "Read the newest line", combo: "Alt+Shift+ArrowDown" },
+  { id: "readFight", label: "Read the combat prompt", combo: "Alt+P" },
 ];
 
 /** A combo as a player reads it: "Alt+ArrowUp" is shown as "Alt+Up". */

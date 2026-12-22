@@ -114,6 +114,19 @@ export type EditorOpenPayload = any[];
 /** args[0] = 'saved' | 'unsaved'. */
 export type EditorStatusPayload = string;
 
+/** How the fight of this session's character stands. The whole of it is sent, each time something in it has changed. on is false when there is no fight. A row has a name, you or target, a handle, wounds, and the cells hurt, state, stance and match. next is what comes with the next blows, and idle stands there when nothing is set. undo has the lines to type to cancel it. breath has blocks, left, after, say and word. gun is name, words and tone. */
+export interface FightPromptPayload {
+  on: boolean;
+  rows?: any[];
+  more?: string;
+  now?: string;
+  next?: string;
+  idle?: string;
+  undo?: any[];
+  breath?: Record<string, any>;
+  gun?: any[];
+}
+
 /** A help page: index, category, topic, section, search, or not_found. */
 export interface HelpViewPayload {
   kind: string;
@@ -301,6 +314,7 @@ export type OobEvent =
   | "editor_close"
   | "editor_open"
   | "editor_status"
+  | "fight_prompt"
   | "help_view"
   | "image"
   | "logged_in"
@@ -354,6 +368,7 @@ export interface OobEventMap {
   "editor_close": EditorClosePayload;
   "editor_open": EditorOpenPayload;
   "editor_status": EditorStatusPayload;
+  "fight_prompt": FightPromptPayload;
   "help_view": HelpViewPayload;
   "image": ImagePayload;
   "logged_in": LoggedInPayload;
