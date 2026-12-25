@@ -1034,6 +1034,13 @@ All five hooks are public override points. The pipeline is the
 primary customization surface for search behavior; overriding
 `search()` itself is supported but rarely necessary.
 
+When the query starts with a number or a place word ("third eye",
+"my knife"), the last three stages can run more than once: the words
+are also tried as the name of an object. `Default-Actions.md` ("Item
+searches") lists the order. `get_search_result` gets
+`read_ordinals=False` when a number in front of its `searchdata` is
+part of the name. An override has to take the keyword and pass it on.
+
 ### 2.24 Container copy
 
 ```

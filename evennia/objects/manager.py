@@ -399,6 +399,7 @@ class ObjectDBManager(TypedObjectManager):
         exact=True,
         use_dbref=True,
         tags=None,
+        read_ordinals=True,
     ):
         """
         Search as an object globally or in a list of candidates and
@@ -436,6 +437,8 @@ class ObjectDBManager(TypedObjectManager):
             tags (list): A list of tuples `(tagkey, tagcategory)` where the
                 matched object must have _all_ tags in order to be considered
                 a match.
+            read_ordinals (bool): If False, a number word or a number at the start of
+                `searchdata` ("second", "2-") is part of the name and picks no match.
 
         Returns:
             matches (QuerySet): Matching objects
@@ -524,7 +527,7 @@ class ObjectDBManager(TypedObjectManager):
 
         stripped_searchdata = searchdata
         match_selector = None
-        if not matches:
+        if not matches and read_ordinals:
             # word ordinals (first, last, other) and numeric N-name prefixes
             parse_input = _get_multimatch_input_handler()
             match_selector, stripped_searchdata = parse_input(str(searchdata))
