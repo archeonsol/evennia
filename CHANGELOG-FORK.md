@@ -25,6 +25,43 @@ matching release procedure.
 
 ---
 
+## 6.0.0+underspire.360: The full name of an object comes before a pick, and a table of the fight in the web client
+
+Two things that do not touch each other. A search read the words that pick one of several ("second", "last", "2-") and the place words ("my", "here", "worn") before it compared the text with any name. So an object whose own name starts with such a word could not be found by that name. `look third eye` with the drug Third Eye in hand looked for the third object called "eye", and `get mine fan` looked among carried things for a "fan". Found while mending old tests of the game. And the web client can show how a fight stands, so that nobody has to scroll back for it.
+
+### Engine
+
+- **The full name wins** ([`search.py`](evennia/objects/mixins/search.py)). When the text starts with a number or a place word, `search_for` first tries the whole text as the full name of an object: its key, an alias, or another name from `get_search_names`. Case, colour codes and a leading article do not count. With a Third Eye beside three objects called "eye", "third eye" finds the Third Eye and "3rd eye" the third of the others. "my third eye" finds the Third Eye that the searcher carries. The full name also comes before `prefer`.
+- **Then the pick, as before.** "second knife", "2-knife", "other knife", "my knife" and "my second knife" find what they found before when nothing has the full name.
+- **Then part of a name.** When the pick finds nothing and the search is not exact or global, the text is tried as part of a name, and the number or the place word has to be a word of that name. "second hand" finds a "second hand coat". "3 magazine" does not find a "30-round magazine", and "my knife" does not find a "mythic knife".
+- An object that the searcher cannot see, or that fails the lock, the typeclass or the tags of the search, does not take the name. A search by `attribute_name` is unchanged.
+- **The which-one prompt** ([`multimatch.py`](evennia/utils/multimatch.py) `match_phrases`, used by `at_search_result`). Two Third Eyes are listed as "first third eye" and "other third eye". When a row would say the full name of another match, it gets a digit: "3rd eye".
+- `parse_search_qualifiers` also returns `names`, the readings of the text as a name. New helpers: `plain_name`, `is_full_name`, `has_first_word`.
+- `ObjectDB.objects.search_object` and `get_search_result` take `read_ordinals=True`. With `False`, a number in front of `searchdata` is part of the name.
+
+### Webclient
+
+- **The combat prompt** ([`FightPrompt.svelte`](evennia/web/webclient/client/src/components/FightPrompt.svelte), [`fight.svelte.ts`](evennia/web/webclient/client/src/lib/fight.svelte.ts)). A table between the log and the macro bar that is there only while the character fights. It has a row for the player and for up to three opponents, and a line with what comes next, the breath and the gun. On a phone it is two short lines, and the filters above the log make room for it. Nothing in it blinks, moves or counts down.
+- The client works nothing out. It asks with the RPC `fight:fight_prompt`, the game answers with the event `fight_prompt`, which holds the whole table in the game's own words, and the client draws that. The last table stays for three seconds after the fight (`LINGER_MS`). A click on a name, and Cancel, type the line that a player would type.
+- **Settings, Text, "Combat prompt"** switches it off (`combatPrompt`, on by default). The client tells the game, which then does no work for it.
+- **Alt+P** (`readFight`) reads the fight out in whole sentences. No live region reads the table, because the log is being read out already.
+- [`oob-events.ts`](evennia/web/webclient/client/src/lib/oob-events.ts) is generated again from the game's registry (`fight_prompt`).
+- The shell bundle is rebuilt.
+
+### Migration
+
+A game that overrides `get_search_result` with an explicit signature takes `read_ordinals=True` and forwards it, or every search raises `TypeError`. An override that has `**kwargs` and passes them on needs no change. For text that starts with a number or a place word, `get_search_candidates` and `get_search_result` can now run up to five times in one search instead of once. Other searches run as before.
+
+A game that wants the combat prompt declares the RPCs `fight:fight_prompt`, `fight:fight_prompt_say` and `fight:fight_prompt_turn` and sends the event `fight_prompt`. In a game that does neither, nothing is drawn.
+
+### Tests
+
+- `TestSearchNameLikeAPick` in [`test_objects.py`](evennia/objects/tests/test_objects.py), beside the tests for `prefer` and ordinals. Of its 26 tests, 15 fail on `underspire.359`. The other 11 cover what stays as it was.
+- `TestNames` and `TestMatchPhrases` in [`test_multimatch.py`](evennia/utils/tests/test_multimatch.py).
+- [`fight.test.ts`](evennia/web/webclient/client/src/lib/fight.test.ts) (13 tests) for the store, and the browser page [`fight.html`](evennia/web/webclient/client/tests/fight.html) (96 checks) for the drawn table.
+
+---
+
 ## 6.0.0+underspire.359: A palette colour replaces a truecolor one in the shell
 
 The shell's markup parser kept a truecolor colour (`|#rrggbb`, `|[#rrggbb`) in force after a later palette code (`|500`, `|r`, `|[500`, `|=m`, or a raw ANSI SGR), so the later colour never showed until a `|n`. The server's `parse_html` has cleared it since `underspire.340` (`be6c60b2e`), so telnet and the shell disagreed. Players met it as a lifted skin tone (the game's `@reading tone readable` turns a dark tone into `|#rrggbb`) painting over a garment's colour in a short description. Game tickets 1949 and 1965.
