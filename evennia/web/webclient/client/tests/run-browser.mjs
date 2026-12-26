@@ -101,6 +101,23 @@ const PAGES = [
     },
   },
   {
+    path: "tests/fight.html",
+    label: "combat prompt",
+    done: () => window.__fightTest?.done === true,
+    report: () => window.__fightTest ?? null,
+    // With SHOTS=<folder>, a picture of each situation, wide and on a phone.
+    drive: async (page) => {
+      if (!process.env.SHOTS) return [];
+      for (const width of [1200, 393]) {
+        for (const name of ["one", "three", "gun", "smartgun", "hurt", "beast"]) {
+          await page.evaluate(([n, w]) => window.__fightShow(n, w), [name, width]);
+          await page.locator("#frame").screenshot({ path: `${process.env.SHOTS}/${name}-${width}.png` });
+        }
+      }
+      return [];
+    },
+  },
+  {
     path: "tests/lore.html",
     label: "lore tooltips",
     done: () => window.__loreTest?.done === true,

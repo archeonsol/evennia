@@ -7,6 +7,7 @@
   import SettingsPanel from "./components/SettingsPanel.svelte";
   import CommandPalette from "./components/CommandPalette.svelte";
   import Hotbar from "./components/Hotbar.svelte";
+  import FightPrompt from "./components/FightPrompt.svelte";
   import Toasts from "./components/Toasts.svelte";
   import LoreTip from "./components/LoreTip.svelte";
   import QuitOverlay from "./components/QuitOverlay.svelte";
@@ -24,6 +25,7 @@
   import { dock } from "./lib/dock.svelte";
   import { logview } from "./lib/logview.svelte";
   import { announcer } from "./lib/announce.svelte";
+  import { fight } from "./lib/fight.svelte";
   import { focusRegion, type Region } from "./lib/regions";
   import { commandInput, shouldTypeCommand } from "./lib/focus";
   import { commands } from "./lib/commands.svelte";
@@ -133,6 +135,11 @@
         return;
       }
     }
+    if (!modalOpen && keybinds.match(e, "readFight")) {
+      e.preventDefault();
+      void fight.readOut();
+      return;
+    }
     if (keybinds.match(e, "palette")) {
       e.preventDefault();
       paletteOpen = true;
@@ -208,6 +215,7 @@
           <Workspace />
         {/if}
       </main>
+      <FightPrompt />
       <Hotbar />
       <CommandInput />
     </div>
@@ -242,7 +250,8 @@
   }
   .shell {
     display: grid;
-    grid-template-rows: auto 1fr auto auto;
+    /* status, game, combat prompt, macros, command line */
+    grid-template-rows: auto 1fr auto auto auto;
     grid-template-columns: minmax(0, 1fr);
     height: 100%; width: 100%;
     color: var(--fg); font-family: var(--font-mono);
