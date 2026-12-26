@@ -12,7 +12,8 @@ from typing import Any, Optional, Union
 from django.conf import settings
 from django.utils.translation import gettext as _
 
-from evennia.utils.utils import variable_from_module
+from evennia.utils.ansi import strip_ansi
+from evennia.utils.utils import int2str, variable_from_module
 
 # Ordinal words in order; index == 0-based selector
 _ORDINAL_WORDS = (
@@ -30,6 +31,7 @@ _ORDINAL_WORDS = (
     "twelfth",
 )
 _SPECIAL_SELECTORS = frozenset(("last", "other"))
+_ARTICLES = frozenset(("a", "an", "the"))
 
 Selector = Union[int, str, None]
 
@@ -123,18 +125,57 @@ def parse_search_qualifiers(searchdata: str) -> dict[str, Any]:
     """
     Parse location scope then multimatch selector.
 
+    A name can start with the same words ("Third Eye", "worn boots"). `names` is the text
+    read as such a name: the whole of it, and after a scope also what follows the scope
+    ("my third eye" is a name, or a "third eye" that is mine).
+
     Returns:
-        dict with keys scope, selector, searchdata, had_qualifier.
+        dict with keys scope, selector, searchdata, had_qualifier and names. The last is a
+        list of `(scope, name)` in the order to try them, empty without a qualifier.
     """
     scope, remainder = parse_location_scope(searchdata)
-    selector, remainder = parse_multimatch_input(remainder)
+    selector, name = parse_multimatch_input(remainder)
     had = scope is not None or selector is not None
+    names = []
+    if had:
+        names.append((None, searchdata.strip()))
+        if scope is not None and selector is not None:
+            names.append((scope, remainder))
     return {
         "scope": scope,
         "selector": selector,
-        "searchdata": remainder,
+        "searchdata": name,
         "had_qualifier": had,
+        "names": names,
     }
+
+
+def plain_name(name: str) -> str:
+    """A name as names are compared: lower case, no colour, no article in front."""
+    words = strip_ansi(str(name)).lower().split()
+    if len(words) > 1 and words[0] in _ARTICLES:
+        words = words[1:]
+    return " ".join(words)
+
+
+def is_full_name(typed: str, names) -> bool:
+    """True when `typed` is the whole of one of `names`."""
+    typed = plain_name(typed)
+    return any(plain_name(name) == typed for name in names)
+
+
+def has_first_word(typed: str, names) -> bool:
+    """
+    True when the first word of `typed` is a whole word of one of `names`.
+
+    A partial match takes the start of a word, so the typed words "3 magazine" match a
+    "30-round magazine" and "my knife" a "mythic knife". Neither name has the number or
+    the place in it.
+    """
+    first = re.match(r"\w+", plain_name(typed))
+    return first is not None and any(
+        re.search(rf"\b{first[0]}\b", plain_name(name)) for name in names
+    )
 
 
 def resolve_multimatch_index(selector: Selector, num_matches: int) -> Optional[int]:
@@ -169,6 +210,70 @@ def pick_phrases(query: str, num_matches: int) -> list[str]:
     return [
         f"{prefix}{multimatch_label(index, num_matches)} {name}" for index in range(num_matches)
     ]
+
+
+def match_phrases(query: str, matches, caller) -> list[str]:
+    """
+    What to type to pick each of `matches`, which `caller` found by `query`, in list order.
+
+    Like `pick_phrases`, for names that can start with a number or a place word themselves:
+
+    - The word stays in the name when the search read it as part of the name. Two Third Eyes
+      are the "first third eye" and the "other third eye".
+    - A row whose phrase is the full name of another match gets a digit. When one of four
+      matches for "eye" is a Third Eye, the third row is "3rd eye", or "third eye" if that
+      row is the Third Eye.
+    """
+    known = [_plain_names(match, caller) for match in matches]
+    prefix, name = _split_query(query, matches, known, caller)
+    phrases = []
+    for index in range(len(matches)):
+        label = multimatch_label(index, len(matches))
+        phrase = plain_name(f"{label} {name}")
+        if any(phrase in names for other, names in enumerate(known) if other != index):
+            label = int2str(index + 1, adjective=True)
+        phrases.append(f"{prefix}{label} {name}")
+    return phrases
+
+
+def _plain_names(match, caller) -> set[str]:
+    """The names `caller` can find `match` by, a stored object or a command, as `plain_name`."""
+    if not hasattr(match.aliases, "all"):
+        names = [match.key, *(match.aliases or ())]
+    elif hasattr(caller, "get_search_names"):
+        names = caller.get_search_names(match)
+    else:
+        names = [match.key, *match.aliases.all()]
+    return {plain_name(name) for name in names}
+
+
+def _split_query(query, matches, known, caller) -> tuple[str, str]:
+    """
+    Split `query` into the place word in front, if any, and the name the search looked for.
+
+    The matches tell how the search read the words, for it tries the readings in order: a
+    full name, then an ordinal or a place, then part of a name. An ordinal leaves one match
+    and a place only what is there, so any other list came from part of a name.
+    """
+    text = (query or "").strip()
+    quals = parse_search_qualifiers(text)
+    for _scope, name in quals["names"]:
+        if all(plain_name(name) in names for names in known):
+            return text[: -len(name)], name
+    if quals["selector"] not in (None, "other") or not _all_in(quals["scope"], matches, caller):
+        for _scope, name in quals["names"]:
+            if all(has_first_word(name, names) for names in known):
+                return text[: -len(name)], name
+    _scope, remainder = parse_location_scope(text)
+    return text[: len(text) - len(remainder)], quals["searchdata"]
+
+
+def _all_in(scope, matches, caller) -> bool:
+    """True when every match is where the place word `scope` says, or there was no such word."""
+    if scope is None or not hasattr(caller, "contents"):
+        return True
+    there = narrow_candidates(caller, scope)
+    return there is None or all(match in there for match in matches)
 
 
 def multimatch_label(index: int, num_matches: int) -> str:

@@ -10,12 +10,14 @@ from evennia.hooks import hook
 from evennia.objects.search_result import Ambiguous, Found, NotFound, SearchResult
 from evennia.utils import search as _search_utils
 from evennia.utils.multimatch import (
+    has_first_word,
+    is_full_name,
     narrow_candidates,
     parse_search_qualifiers,
+    plain_name,
     resolve_multimatch_index,
     try_autopick,
 )
-from evennia.utils.ansi import strip_ansi
 from evennia.utils.utils import dbref, make_iter, variable_from_module
 
 _AT_SEARCH_RESULT = variable_from_module(*settings.SEARCH_AT_RESULT.rsplit(".", 1))
@@ -171,6 +173,7 @@ class SearchMixin:
         exact=False,
         use_dbref=None,
         tags=None,
+        read_ordinals=True,
         **kwargs,
     ):
         """
@@ -186,6 +189,8 @@ class SearchMixin:
             exact (bool): Require exact match.
             use_dbref (bool): Allow dbref search.
             tags (list): Tags to search for.
+            read_ordinals (bool): False when a number at the start of `searchdata` is part of
+                the name, because the search has already read the one that picks a match.
 
         Returns:
             queryset or iterable: The result of the search.
@@ -201,6 +206,7 @@ class SearchMixin:
             exact=exact,
             use_dbref=use_dbref,
             tags=tags,
+            read_ordinals=read_ordinals,
         )
 
     @hook(
@@ -210,15 +216,17 @@ class SearchMixin:
         returns="content",
         discipline="public",
         fires_from=("DefaultObject.search",),
-        notes="Names self can find obj by, read by prefer to tell what a match names.",
+        notes="Names self can find obj by, read to tell what the typed words name.",
     )
     def get_search_names(self, obj):
         """
         The names `self` can find `obj` by.
 
-        `search_for` reads them when `prefer` is set, to tell whether the typed words end
-        one of the names of each match. Games that find objects by other names (a short
-        description, a name that depends on the searcher) override this to return them.
+        `search_for` reads them to tell a name that starts with a number or a place word
+        ("Third Eye") from a pick ("third eye" of several), and when `prefer` is set, to
+        tell whether the typed words end one of the names of each match. Games that find
+        objects by other names (a short description, a name that depends on the searcher)
+        override this to return them.
 
         Args:
             obj (Object): An object the search matched.
@@ -334,7 +342,21 @@ class SearchMixin:
         # replace incoming searchdata string with a potentially modified version
         searchdata = self.get_search_query_replacement(searchdata, **input_kwargs)
 
+        # convert tags into tag tuples suitable for query
+        tags = [
+            (tagkey, tagcat[0] if tagcat else None) for tagkey, *tagcat in make_iter(tags or [])
+        ]
+
         quals = parse_search_qualifiers(searchdata)
+
+        # A name can itself start with a number or a place word. The full name of a thing
+        # wins over reading that word as which one or where: "third eye" is the Third Eye,
+        # and the third thing called "eye" only when there is none.
+        names = quals["names"] if attribute_name is None else []
+        result = self._search_by_name(names, original_searchdata, input_kwargs, tags, whole=True)
+        if not isinstance(result, NotFound):
+            return result
+
         input_kwargs["_search_scope"] = quals["scope"]
         input_kwargs["_search_selector"] = quals["selector"]
         input_kwargs["_search_had_qualifier"] = quals["had_qualifier"]
@@ -356,15 +378,10 @@ class SearchMixin:
 
             use_dbref = has_capability(self, "engine.world.search", resource=self)
 
-        # convert tags into tag tuples suitable for query
-        tags = [
-            (tagkey, tagcat[0] if tagcat else None) for tagkey, *tagcat in make_iter(tags or [])
-        ]
-
         # always use exact match for dbref/global searches
         exact = True if global_search or dbref(searchdata) else exact
 
-        return self._search_pass(
+        result = self._search_pass(
             searchdata,
             original_searchdata,
             candidates,
@@ -377,6 +394,62 @@ class SearchMixin:
             use_locks=use_locks,
             prefer=prefer if candidates is not None else None,
         )
+        if isinstance(result, NotFound) and not exact:
+            # nothing to pick: "second hand" can still be part of a "second hand coat"
+            result = self._search_by_name(
+                names, original_searchdata, input_kwargs, tags, whole=False
+            )
+        return result
+
+    def _search_by_name(self, names, original_searchdata, input_kwargs, tags, *, whole):
+        """
+        Match words that start with a number or a place word as the name of a thing.
+
+        Args:
+            names (list): The `(scope, name)` readings of `parse_search_qualifiers`, in the
+                order to try them.
+            original_searchdata (str): The string as the caller gave it, for the result.
+            input_kwargs (dict): The keyword arguments of `search_for`.
+            tags (list): The tags to search for, as tuples.
+            whole (bool): True to match full names only. False to match part of a name, as
+                long as the number or the place word is a word of the name.
+
+        Returns:
+            SearchResult: `NotFound` when nothing that `self` can see has such a name.
+
+        """
+        from evennia.actions.perception import is_visible
+
+        fits = is_full_name if whole else has_first_word
+        prefer = input_kwargs["prefer"]
+        for scope, name in names:
+
+            def keep(obj, name=name):
+                return is_visible(self, obj) and fits(name, self.get_search_names(obj))
+
+            reading = input_kwargs | {
+                "_search_scope": scope,
+                "_search_selector": None,
+                "_search_had_qualifier": scope is not None,
+            }
+            candidates = self.get_search_candidates(name, **reading)
+            result = self._search_pass(
+                name,
+                original_searchdata,
+                candidates,
+                reading,
+                attribute_name=None,
+                typeclass=input_kwargs["typeclass"],
+                exact=whole,
+                use_dbref=False,
+                tags=tags,
+                use_locks=input_kwargs["use_locks"],
+                prefer=prefer if candidates is not None else None,
+                keep=keep,
+            )
+            if not isinstance(result, NotFound):
+                return result
+        return NotFound(search_string=original_searchdata)
 
     def _search_pass(
         self,
@@ -392,6 +465,7 @@ class SearchMixin:
         tags,
         use_locks,
         prefer,
+        keep=None,
     ):
         """
         Match `searchdata` against the candidates and collapse the matches to a result.
@@ -404,11 +478,15 @@ class SearchMixin:
             attribute_name, typeclass, exact, use_dbref, tags, use_locks: As for `search_for`,
                 after `search_for` has resolved them.
             prefer (callable or None): Narrows a match that would otherwise be ambiguous.
+            keep (callable or None): `keep(obj) -> bool`, given when `searchdata` is a name
+                that starts with a number or a place word. Matches that fail it are dropped.
 
         Returns:
             SearchResult: `Found`, `Ambiguous` or `NotFound`.
 
         """
+        selector = input_kwargs.get("_search_selector")
+
         # do the actual search
         results = self.get_search_result(
             searchdata,
@@ -418,6 +496,7 @@ class SearchMixin:
             exact=exact,
             use_dbref=use_dbref,
             tags=tags,
+            read_ordinals=selector is None and keep is None,
         )
 
         # filter out objects we are not allowed to search
@@ -425,6 +504,8 @@ class SearchMixin:
             results = [x for x in list(results) if x.access(self, "search", default=True)]
         else:
             results = list(results)
+        if keep is not None:
+            results = [obj for obj in results if keep(obj)]
 
         # narrow a tie to what the caller acts on first, so an ordinal counts the
         # list the which-one prompt shows: "second knife" picks the prompt's second row
@@ -437,7 +518,6 @@ class SearchMixin:
 
         # apply ordinal selector ("first", "2-sword", etc.)
         invalid_other = False
-        selector = input_kwargs.get("_search_selector")
         if selector is not None:
             nresults = len(results)
             if selector == "other" and nresults != 2:
@@ -482,17 +562,12 @@ class SearchMixin:
         and `prefer` may pick between them. "gas mask" does not end "gas mask filter", so
         the player may mean the filter or the mask, and the search asks which.
         """
-        words = strip_ansi(str(searchdata)).lower().split()
-        if words and words[0] in ("a", "an", "the") and len(words) > 1:
-            words = words[1:]
+        words = plain_name(searchdata).split()
         if not words:
             return False
         pattern = re.compile(r".* ".join(r"\b" + re.escape(word) for word in words) + r"\S*$")
         return all(
-            any(
-                pattern.search(" ".join(strip_ansi(str(name)).lower().split()))
-                for name in self.get_search_names(obj)
-            )
+            any(pattern.search(plain_name(name)) for name in self.get_search_names(obj))
             for obj in matches
         )
 
@@ -540,6 +615,13 @@ class SearchMixin:
                   `settings.SEARCH_MULTIMATCH_REGEX`.
                 - Location scope: `my <string>`, `here <string>`, `worn <string>` (see
                   `settings.SEARCH_MULTIMATCH_LOCATION_PREFIXES`).
+
+                A name can start with one of these words itself. The full name (the key,
+                an alias, or another of `get_search_names`) wins over the keyword: with a
+                `Third Eye` beside three things called `eye`, "third eye" is the Third Eye
+                and "3rd eye" is the third of the others. Part of such a name is found when
+                the keyword finds nothing: "second hand" is a `second hand coat`, unless
+                there is a second thing called "hand".
 
             global_search (bool): Search all objects globally. This overrules 'location' data.
             use_nicks (bool): Use nickname-replace (nicktype "object") on `searchdata`.

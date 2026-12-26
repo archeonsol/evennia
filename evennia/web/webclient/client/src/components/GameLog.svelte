@@ -6,6 +6,7 @@
   import { typewriter, markBacklog } from "../lib/typewriter";
   import { awayFromNewest, pinAfterScroll, searchHolds } from "../lib/autoscroll";
   import { settings } from "../lib/settings.svelte";
+  import { fight } from "../lib/fight.svelte";
   import type { TranscriptFormat } from "../lib/transcript";
   import { SAVE_FORMATS, saveTranscript } from "../lib/logsave.svelte";
   import { createLogVirtualizer, estimateLinePx, indexOfId, type LogVirtualizer } from "../lib/logvirtual";
@@ -537,7 +538,7 @@
 <!-- The click handler only returns keyboard focus to the command line; it is
      not an action on the container, so it needs no role or key equivalent. -->
 <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
-<div class="log-wrap" onclick={onPanelClick}>
+<div class="log-wrap" class:fighting={!!fight.table} onclick={onPanelClick}>
   <div class="log-bar" role="toolbar" aria-label="Output filters and tools">
     <div class="chips">
       {#each CATS as c}
@@ -646,6 +647,10 @@
     display: flex; align-items: center; gap: 6px; flex-wrap: wrap;
     padding: 3px 8px; border-bottom: 1px solid var(--border);
     background: var(--bg-elev); flex: 0 0 auto;
+  }
+  /* A phone has no room for these and the combat prompt, and nobody filters the log in a fight. */
+  @media (max-width: 760px) {
+    .fighting .log-bar { display: none; }
   }
   .chips { display: flex; gap: 2px 4px; flex: 1 1 auto; min-width: min(100%, 16rem); flex-wrap: wrap; }
   .save { position: relative; display: flex; }

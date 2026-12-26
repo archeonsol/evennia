@@ -2,6 +2,7 @@ from django.db import connection
 from django.test.utils import CaptureQueriesContext
 from mock import MagicMock, patch
 
+from evennia.actions import perception
 from evennia.authorization.policy import Always, Never, PredicateRequirement, RequiresCapability
 from evennia.objects.models import UNTRACKED, ObjectDB
 from evennia.objects.objects import DefaultCharacter, DefaultExit, DefaultObject, DefaultRoom
@@ -17,6 +18,7 @@ from evennia.utils import create, search
 from evennia.utils.ansi import strip_ansi
 from evennia.utils.multimatch import pick_phrases
 from evennia.utils.test_resources import BaseEvenniaTest, EvenniaTestCase
+from evennia.utils.utils import at_search_result
 
 
 class DefaultObjectTest(BaseEvenniaTest):
@@ -456,6 +458,17 @@ class TestObjectManager(BaseEvenniaTest):
             "TestAccou", candidates=[self.char1, self.obj1], exact=False
         )
         self.assertEqual(list(query), [self.char1])
+
+    def test_search_object_can_leave_an_ordinal_in_the_name(self):
+        coat, boots = [
+            ObjectDB.objects.create_object(key=key, location=self.room1)
+            for key in ("second hand coat", "second hand boots")
+        ]
+        search_hand = ObjectDB.objects.search_object
+        self.assertEqual(list(search_hand("second hand", exact=False)), [boots])
+        self.assertEqual(
+            list(search_hand("second hand", exact=False, read_ordinals=False)), [coat, boots]
+        )
 
     def test_get_objs_with_key_and_typeclass(self):
         query = ObjectDB.objects.get_objs_with_key_and_typeclass(
@@ -2124,3 +2137,241 @@ class TestSearchPrefer(BaseEvenniaTest):
         mine = self.carried("bomber jacket")
         self.on_floor("plaid jacket")
         self.assertIs(self.char1.search("jacket", prefer=self.worn), mine)
+
+
+class TestSearchNameLikeAPick(BaseEvenniaTest):
+    """A name can start with the words that pick one of several: "Third Eye", "worn boots"."""
+
+    def carried(self, key, *aliases):
+        return create.create_object(
+            DefaultObject, key=key, location=self.char1, aliases=list(aliases)
+        )
+
+    def on_floor(self, key, *aliases):
+        return create.create_object(
+            DefaultObject, key=key, location=self.room1, aliases=list(aliases)
+        )
+
+    def rows(self, typed, matches):
+        """What the which-one prompt says to type for each of `matches`, in its order."""
+        with patch.object(self.char1, "msg") as message:
+            at_search_result(matches, self.char1, query=typed)
+        _head, *rows, _hint = message.call_args.args[0].splitlines()
+        return [row.partition(":")[0].strip() for row in rows]
+
+    def assertRowsPick(self, typed, expected):
+        """The prompt for `typed` shows the rows `expected`, and typing one picks its thing."""
+        result = self.char1.search_for(typed)
+        self.assertIsInstance(result, Ambiguous)
+        rows = self.rows(typed, result.candidates)
+        self.assertEqual(rows, expected)
+        for row, obj in zip(rows, result.candidates):
+            self.assertEqual(self.char1.search_for(row), Found(obj=obj), row)
+
+    # the full name
+
+    def test_a_name_that_starts_with_a_number_word_is_found(self):
+        for name in (
+            "Third Eye",
+            "Second Hand Coat",
+            "Last Will",
+            "Other Mother",
+            "2nd Ring",
+            "12 Gauge Shell",
+            "3-Ring Binder",
+        ):
+            with self.subTest(name=name):
+                thing = self.carried(name)
+                self.assertEqual(self.char1.search_for(name.lower()), Found(obj=thing))
+
+    def test_a_name_that_starts_with_a_place_word_is_found(self):
+        """Each thing is somewhere else than its name would say."""
+        things = [self.on_floor(name) for name in ("Mine Fan", "My Little Book", "Worn Boots")]
+        things += [self.carried(name) for name in ("Room Key", "Here Be Dragons")]
+        for thing in things:
+            with self.subTest(name=thing.key):
+                self.assertEqual(self.char1.search_for(thing.key.lower()), Found(obj=thing))
+
+    def test_an_alias_is_a_full_name(self):
+        self.on_floor("sun")
+        self.on_floor("sun")
+        lamp = self.carried("desk lamp", "second sun")
+        self.assertEqual(self.char1.search_for("second sun"), Found(obj=lamp))
+
+    def test_the_full_name_wins_over_the_ordinal(self):
+        eyes = [self.on_floor("eye") for _ in range(3)]
+        drug = self.carried("Third Eye")
+        self.assertEqual(self.char1.search_for("third eye"), Found(obj=drug))
+        for typed in ("3rd eye", "3-eye", "3 eye"):
+            with self.subTest(typed=typed):
+                self.assertEqual(self.char1.search_for(typed), Found(obj=eyes[2]))
+
+    def test_the_full_name_wins_over_the_place(self):
+        worn = self.carried("leather boots")
+        worn.db.worn = True
+        floor = self.on_floor("worn boots")
+        self.assertEqual(self.char1.search_for("worn boots"), Found(obj=floor))
+        self.assertEqual(self.char1.search_for("worn leather boots"), Found(obj=worn))
+
+    def test_the_full_name_wins_over_prefer(self):
+        for _ in range(3):
+            self.carried("eye")
+        floor = self.on_floor("Third Eye")
+        result = self.char1.search_for("third eye", prefer=lambda obj: obj.location == self.char1)
+        self.assertEqual(result, Found(obj=floor))
+
+    def test_a_place_word_goes_in_front_of_the_full_name(self):
+        for _ in range(3):
+            self.carried("eye")
+        mine = self.carried("Third Eye")
+        floor = self.on_floor("Third Eye")
+        self.assertEqual(self.char1.search_for("my third eye"), Found(obj=mine))
+        self.assertEqual(self.char1.search_for("here third eye"), Found(obj=floor))
+
+    def test_an_ordinal_goes_in_front_of_the_full_name(self):
+        first = self.carried("Third Eye")
+        second = self.carried("Third Eye")
+        self.assertEqual(self.char1.search_for("first third eye"), Found(obj=first))
+        self.assertEqual(self.char1.search_for("second third eye"), Found(obj=second))
+
+    def test_the_full_name_is_found_among_given_candidates(self):
+        inside = self.on_floor("Third Eye")
+        self.carried("Third Eye")
+        result = self.char1.search_for("third eye", candidates=[inside, self.obj1])
+        self.assertEqual(result, Found(obj=inside))
+
+    def test_things_of_the_full_name_stack(self):
+        eyes = [self.carried("Third Eye"), self.carried("Third Eye")]
+        result = self.char1.search_for("third eye", stacked=5)
+        self.assertEqual(result, Found(obj=eyes[0], stack=eyes))
+
+    def test_a_global_search_reads_the_full_name(self):
+        self.room2.key = "Second Street"
+        result = self.char1.search_for("second street", global_search=True)
+        self.assertEqual(result, Found(obj=self.room2))
+
+    # what counts as before
+
+    def test_an_ordinal_picks_as_before(self):
+        military = self.carried("military knife")
+        kitchen = self.carried("kitchen knife")
+        self.assertEqual(self.char1.search_for("first knife"), Found(obj=military))
+        for typed in (
+            "second knife",
+            "other knife",
+            "last knife",
+            "2nd knife",
+            "2-knife",
+            "2 knife",
+            "my second knife",
+        ):
+            with self.subTest(typed=typed):
+                self.assertEqual(self.char1.search_for(typed), Found(obj=kitchen))
+        self.assertIsInstance(self.char1.search_for("third knife"), NotFound)
+
+    def test_a_place_word_narrows_as_before(self):
+        mine = self.carried("knife")
+        floor = self.on_floor("knife")
+        self.assertEqual(self.char1.search_for("my knife"), Found(obj=mine))
+        self.assertEqual(self.char1.search_for("here knife"), Found(obj=floor))
+        self.assertIsInstance(self.char1.search_for("worn knife"), NotFound)
+
+    def test_an_ordinal_wins_over_part_of_a_name(self):
+        self.carried("second hand coat")
+        bag = self.carried("leather hand bag")
+        self.assertEqual(self.char1.search_for("second hand"), Found(obj=bag))
+
+    def test_a_thing_the_searcher_cannot_see_does_not_take_the_name(self):
+        eyes = [self.on_floor("eye") for _ in range(3)]
+        hidden = self.on_floor("Third Eye")
+        perception.set_visibility_filter(lambda searcher, obj: obj is not hidden)
+        self.addCleanup(perception.set_visibility_filter, None)
+        self.assertEqual(self.char1.search_for("third eye"), Found(obj=eyes[2]))
+
+    def test_a_thing_that_fails_the_other_filters_does_not_take_the_name(self):
+        eyes = [self.on_floor("eye") for _ in range(3)]
+        named = self.on_floor("Third Eye")
+        with patch.object(named, "access", return_value=False):
+            self.assertEqual(self.char1.search_for("third eye"), Found(obj=eyes[2]))
+        for eye in eyes:
+            eye.tags.add("glass")
+        self.assertEqual(self.char1.search_for("third eye", tags=[("glass",)]), Found(obj=eyes[2]))
+
+    def test_an_attribute_search_reads_its_words_as_before(self):
+        self.on_floor("eye")
+        second = self.on_floor("eye")
+        result = self.char1.search_for("second eye", attribute_name="key")
+        self.assertEqual(result, Found(obj=second))
+
+    # part of a name
+
+    def test_part_of_the_name_is_found_when_nothing_is_picked(self):
+        coat = self.carried("second hand coat")
+        boots = self.on_floor("worn leather boots")
+        hat = self.on_floor("The Last Hat")
+        for typed, thing in (
+            ("second hand", coat),
+            ("second coat", coat),
+            ("my second coat", coat),
+            ("worn boots", boots),
+            ("last hat", hat),
+        ):
+            with self.subTest(typed=typed):
+                self.assertEqual(self.char1.search_for(typed), Found(obj=thing))
+
+    def test_the_number_or_place_must_be_a_word_of_the_name(self):
+        self.carried("30-round magazine")
+        self.on_floor("mythic knife")
+        for typed in ("3 magazine", "second magazine", "my knife", "worn knife"):
+            with self.subTest(typed=typed):
+                self.assertIsInstance(self.char1.search_for(typed), NotFound)
+
+    def test_an_exact_search_takes_no_part_of_a_name(self):
+        self.carried("second hand coat")
+        self.assertIsInstance(self.char1.search_for("second hand", exact=True), NotFound)
+
+    # the which-one prompt
+
+    def test_the_prompt_keeps_the_full_name_whole(self):
+        for name in ("Third Eye", "Worn Boots"):
+            with self.subTest(name=name):
+                self.on_floor(name)
+                self.on_floor(name)
+                typed = name.lower()
+                self.assertRowsPick(typed, [f"first {typed}", f"other {typed}"])
+
+    def test_the_prompt_keeps_a_place_word_in_front_of_the_full_name(self):
+        self.carried("Third Eye")
+        self.carried("Third Eye")
+        self.on_floor("Third Eye")
+        self.assertRowsPick("my third eye", ["my first third eye", "my other third eye"])
+
+    def test_the_prompt_keeps_part_of_a_name_whole(self):
+        for names, typed in (
+            (("worn leather jacket", "worn denim jacket"), "worn jacket"),
+            (("third hand coat", "third hand boots"), "third hand"),
+        ):
+            with self.subTest(typed=typed):
+                for name in names:
+                    self.on_floor(name)
+                self.assertRowsPick(typed, [f"first {typed}", f"other {typed}"])
+
+    def test_the_prompt_cuts_a_place_word_that_was_read_as_one(self):
+        for name in ("worn leather jacket", "worn denim jacket"):
+            self.carried(name).db.worn = True
+        self.on_floor("worn wool jacket")
+        self.assertRowsPick("worn jacket", ["worn first jacket", "worn other jacket"])
+
+    def test_a_row_never_says_the_full_name_of_another_thing(self):
+        self.on_floor("glass eye")
+        self.on_floor("Third Eye")
+        self.on_floor("cat's eye")
+        self.on_floor("needle's eye")
+        self.assertRowsPick("eye", ["first eye", "second eye", "3rd eye", "last eye"])
+
+    def test_a_row_can_say_the_full_name_of_its_own_thing(self):
+        self.on_floor("glass eye")
+        self.on_floor("cat's eye")
+        self.on_floor("Third Eye")
+        self.on_floor("needle's eye")
+        self.assertRowsPick("eye", ["first eye", "second eye", "third eye", "last eye"])
