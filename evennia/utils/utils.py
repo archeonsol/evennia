@@ -2445,7 +2445,7 @@ def at_search_result(matches, caller, query="", quiet=False, **kwargs):
         format_multimatch_footer,
         invalid_other_message,
         location_hint,
-        pick_phrases,
+        match_phrases,
         try_autopick,
     )
 
@@ -2470,7 +2470,7 @@ def at_search_result(matches, caller, query="", quiet=False, **kwargs):
                 query=query
             )
 
-        phrases = pick_phrases(query, len(matches))
+        phrases = match_phrases(query, matches, caller)
         for number, (phrase, item) in enumerate(zip(phrases, matches), start=1):
             item_key = item.get_display_name(caller) if hasattr(item, "get_display_name") else query
             if hasattr(item.aliases, "all"):

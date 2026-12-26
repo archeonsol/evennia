@@ -69,6 +69,40 @@ class TestParseSearchQualifiers(SimpleTestCase):
         self.assertEqual(q["searchdata"], "sword")
         self.assertTrue(q["had_qualifier"])
 
+    def test_the_text_is_also_read_as_a_name(self):
+        for text, names in (
+            ("sword", []),
+            (" Third Eye ", [(None, "Third Eye")]),
+            ("worn boots", [(None, "worn boots")]),
+            ("my third eye", [(None, "my third eye"), ("inventory", "third eye")]),
+        ):
+            with self.subTest(text=text):
+                self.assertEqual(multimatch.parse_search_qualifiers(text)["names"], names)
+
+    def test_what_is_not_text_passes_through(self):
+        thing = object()
+        q = multimatch.parse_search_qualifiers(thing)
+        self.assertIs(q["searchdata"], thing)
+        self.assertEqual(q["names"], [])
+
+
+class TestNames(SimpleTestCase):
+    def test_colour_case_spaces_and_an_article_do_not_count(self):
+        self.assertEqual(multimatch.plain_name("The |rThird|n  Eye"), "third eye")
+        self.assertEqual(multimatch.plain_name("the"), "the")
+
+    def test_a_full_name_has_every_word(self):
+        names = ["Third Eye", "sublingual"]
+        self.assertTrue(multimatch.is_full_name("third eye", names))
+        self.assertFalse(multimatch.is_full_name("third", names))
+        self.assertFalse(multimatch.is_full_name("third eye drops", names))
+
+    def test_the_first_word_has_to_be_a_whole_word_of_the_name(self):
+        self.assertTrue(multimatch.has_first_word("worn boots", ["old worn leather boots"]))
+        self.assertTrue(multimatch.has_first_word("2-ring binder", ["2-ring binder, red"]))
+        self.assertFalse(multimatch.has_first_word("3 magazine", ["30-round magazine"]))
+        self.assertFalse(multimatch.has_first_word("my knife", ["mythic knife"]))
+
 
 class TestTryAutopick(SimpleTestCase):
     class Caller:
@@ -116,3 +150,55 @@ class TestPickPhrases(SimpleTestCase):
             self.assertEqual(quals["scope"], "worn")
             self.assertEqual(quals["searchdata"], "red knife")
             self.assertEqual(multimatch.resolve_multimatch_index(quals["selector"], 4), index)
+
+
+class TestMatchPhrases(SimpleTestCase):
+    class Match:
+        """What a command and a stand-in for an object have in common."""
+
+        def __init__(self, key, *aliases):
+            self.key = key
+            self.aliases = list(aliases)
+
+    def phrases(self, query, *keys):
+        return multimatch.match_phrases(query, [self.Match(key) for key in keys], object())
+
+    def test_ordinary_names_read_as_pick_phrases_does(self):
+        for query in ("knife", "my knife", "my other knife", "other knife"):
+            with self.subTest(query=query):
+                self.assertEqual(
+                    self.phrases(query, "red knife", "blue knife", "green knife"),
+                    multimatch.pick_phrases(query, 3),
+                )
+
+    def test_the_full_name_stays_whole(self):
+        self.assertEqual(
+            self.phrases("third eye", "Third Eye", "Third Eye"),
+            ["first third eye", "other third eye"],
+        )
+        self.assertEqual(
+            self.phrases("my third eye", "Third Eye", "Third Eye"),
+            ["my first third eye", "my other third eye"],
+        )
+
+    def test_a_number_that_picked_nothing_stays_in_the_name(self):
+        self.assertEqual(
+            self.phrases("third hand", "third hand coat", "third hand boots"),
+            ["first third hand", "other third hand"],
+        )
+
+    def test_a_row_that_says_the_name_of_another_match_takes_a_digit(self):
+        keys = ("glass eye", "Third Eye", "cat's eye", "needle's eye")
+        self.assertEqual(
+            self.phrases("eye", *keys), ["first eye", "second eye", "3rd eye", "last eye"]
+        )
+        self.assertEqual(
+            self.phrases("mother", "Other Mother", "my mother"), ["first mother", "2nd mother"]
+        )
+
+    def test_an_alias_is_a_name_of_another_match(self):
+        first = self.Match("cane", "other stick")
+        self.assertEqual(
+            multimatch.match_phrases("stick", [first, self.Match("stick")], object()),
+            ["first stick", "2nd stick"],
+        )
