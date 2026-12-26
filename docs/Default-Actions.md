@@ -34,6 +34,24 @@ every match (`get_search_names`). A name that matches one object better than the
 rest still finds that object, so the game's own refusal still reads. See
 `prefer` on `DefaultObject.search`.
 
+A search reads a number or a place word in front as which one or where: `second
+knife`, `my knife`. A name can start with such a word itself, so the words are
+tried in this order:
+
+1. The full name of an object (its key, an alias, or another of
+   `get_search_names`). A `Third Eye` beside three things called `eye` is what
+   `third eye` finds, and `3rd eye` is the third of the others. The full name wins
+   over `prefer` too.
+2. After a place word, the rest as a full name in that place: `my third eye`.
+3. The number and the place: `third eye` is the third `eye` when nothing is called
+   Third Eye.
+4. Part of a name, when 3 finds nothing and the search is not exact or global.
+   `second hand` finds a `second hand coat`, because "second" is a word of its
+   name. `3 magazine` does not find a `30-round magazine`.
+
+Objects that the searcher cannot see, or that fail the search's lock, typeclass or
+tags, do not take a name. A search by `attribute_name` skips 1, 2 and 4.
+
 ## Login
 
 `await evennia.actions.default.unloggedin.login_session(session, name, password)`

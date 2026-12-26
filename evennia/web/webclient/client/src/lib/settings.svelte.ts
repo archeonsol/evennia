@@ -85,6 +85,8 @@ interface Persisted {
   music: boolean;
   typewriterMs: number; // per-line reveal duration; 0 = off
   sceneStrip: boolean;
+  /** In a fight, show how the character and the others are doing, above the command line. */
+  combatPrompt: boolean;
   notifyDesktop: boolean;
   notifySound: boolean;
   /** What flashes the browser tab while the player is away from it. */
@@ -136,6 +138,7 @@ const DEFAULTS: Persisted = {
   music: true,
   typewriterMs: 275,
   sceneStrip: true,
+  combatPrompt: true,
   notifyDesktop: false,
   notifySound: true,
   tabAlert: "any",
@@ -201,6 +204,7 @@ class Settings {
   music = $state(DEFAULTS.music);
   typewriterMs = $state(DEFAULTS.typewriterMs);
   sceneStrip = $state(DEFAULTS.sceneStrip);
+  combatPrompt = $state(DEFAULTS.combatPrompt);
   notifyDesktop = $state(DEFAULTS.notifyDesktop);
   notifySound = $state(DEFAULTS.notifySound);
   tabAlert = $state<TabAlertMode>(DEFAULTS.tabAlert);
@@ -221,6 +225,7 @@ class Settings {
   customColors = $state<Record<string, string>>({ ...CUSTOM_DEFAULTS });
   private _lastSR: boolean | null = null;
   private _lastHelp: boolean | null = null;
+  private _lastFight: boolean | null = null;
 
   /** Help goes to the panel unless the player chose the log, or reads by screen reader. */
   get helpInPanel(): boolean {
@@ -281,6 +286,12 @@ class Settings {
       this._lastHelp = this.helpInPanel;
       const panel = this.helpInPanel;
       import("./help.svelte").then(({ help }) => help.sendPreference(panel));
+    }
+    // The same for the combat prompt: the game does no work for a client that does not draw it.
+    if (this._lastFight !== this.combatPrompt) {
+      this._lastFight = this.combatPrompt;
+      const on = this.combatPrompt;
+      import("./fight.svelte").then(({ fight }) => fight.sendPreference(on));
     }
     this.save();
   }

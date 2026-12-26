@@ -312,6 +312,7 @@
     {:else if view === "text"}
       {@render slider("Typewriter reveal", "typewriterMs", 0, 1500, 50, (v) => (v ? `${v}ms` : "off"))}
       {@render toggle("Show scene panel", "sceneStrip")}
+      {@render toggle("Combat prompt", "combatPrompt")}
       {@render toggle("Hide prompt line", "hidePrompt")}
       {@render toggle("Echo commands in terminal", "echoCommands")}
       {@render toggle("Keep command after sending", "keepCommand")}
